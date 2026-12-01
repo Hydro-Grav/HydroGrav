@@ -201,9 +201,8 @@ private:
 };
 
 
-/* 
+/*
 units:
-[vw] = dimensionless (0 < vw < 1)
 [alN] = dimensionless (alN > 0)
 [beta] = GeV
 */
@@ -211,13 +210,23 @@ units:
 /**
  * @class PTParams
  * @brief Class representing the parameters of the phase transition (PT).
- * 
+ *
  * This class encapsulates the parameters needed to describe the phase transition dynamics,
- * including speeds of sound, wall velocity, strength of the transition, and bubble nucleation type.
+ * including speeds of sound, strength of the transition, and bubble nucleation type.
+ *
+ * The wall velocity is not a phase transition parameter here: it is an input to
+ * (or is solved for by) Hydrodynamics::FluidProfile. Length scales that depend
+ * on it are therefore resolved by passing the wall velocity, e.g. Rs(vw).
  */
 class PTParams {
   public:
-    PTParams(double vw, double alN, double TN, double beta, double Rs, double Rbar, const std::string nuc_type, const Universe& un); // ctor
+    /**
+     * @brief Sentinel for Rs/Rbar meaning "not supplied": the length is then
+     *        estimated from the wall velocity (Rs_approx(), Rbar_approx()).
+     */
+    static constexpr double length_from_vw = -1.0;
+
+    PTParams(double alN, double TN, double beta, double Rs, double Rbar, const std::string nuc_type, const Universe& un); // ctor
     virtual ~PTParams() = default; // dtor
 
     enum class ModelType { Bag, Veff }; // equation of state model
@@ -233,7 +242,6 @@ class PTParams {
     Universe un() const { return un_; } // universe parameters
 
     // Fluid parameters
-    double vw() const { return vw_; } // wall velocity
     double alN() const { return alN_; } // strength parameter at nuc temp (alN_N)
     double TN() const { return TN_; } // nucleation temperature
     double wNeN_rat() const { return wNeN_rat_; } // ratio of nucleation enthalpy and energy density
@@ -254,24 +262,43 @@ class PTParams {
     virtual double cpsq() const = 0; // speed of sound squared (symmetric phase)
     virtual double cmsq() const = 0; // speed of sound squared (broken phase)
 
-    // Length scales
-    double Rs() const { return Rs_; } // mean bubble separation R_*
-    double Rbar() const { 
-      if (Rbar_ == -1.0) {
-        throw std::runtime_error("Rbar was called but has not been passed into PTParams!");
-      } else {
-        return Rbar_;
-      } 
-    } // mean bubble radius
-    double dR() const { return std::abs(vw_ - std::sqrt(cpsq())); } // sound shell radius
-    double Rsound() const { return Rbar_ + dR(); } // mean sound shell radius
+    /**
+     * @brief Enthalpy ratio \f$\Psi_N = w_b(T_N)/w_s(T_N)\f$ of the template model.
+     *
+     * Only enters the LTE wall-velocity condition (arXiv:2303.10171).
+     */
+    virtual double psiN() const = 0;
+
+    /**
+     * @name Length scales
+     *
+     * These depend on the wall velocity, which is owned by the fluid profile.
+     * A value passed to the constructor is returned unchanged; one left as
+     * #length_from_vw is estimated from @p vw.
+     * @{
+     */
+    /// Mean bubble separation \f$R_*\f$ (supplied, or Rs_approx(vw, beta)).
+    double Rs(double vw) const { return Rs_ ? *Rs_ : Rs_approx(vw, beta_); }
+    /// Mean bubble radius \f$\bar R\f$ (supplied, or Rbar_approx(vw, beta)).
+    double Rbar(double vw) const { return Rbar_ ? *Rbar_ : Rbar_approx(vw, beta_); }
+    /// Sound shell thickness \f$|v_w - c_s|\f$.
+    double dR(double vw) const { return std::abs(vw - std::sqrt(cpsq())); }
+    /// Mean sound shell radius \f$\bar R + \Delta R\f$.
+    double Rsound(double vw) const { return Rbar(vw) + dR(vw); }
+    /// Mean bubble separation if supplied to the constructor.
+    std::optional<double> Rs_given() const { return Rs_; }
+    /// Mean bubble radius if supplied to the constructor.
+    std::optional<double> Rbar_given() const { return Rbar_; }
+    /** @} */
 
     void set_lifetime_distribution(const LifetimeDistribution& lt_dist) { lt_dist_ = lt_dist; }
     std::optional<LifetimeDistribution> get_lifetime_distribution() const { return lt_dist_; }
 
   protected:
     const Universe un_;
-    double vw_, alN_, TN_, wNeN_rat_, beta_, Rs_, Rbar_, tau_s_;
+    double alN_, TN_, wNeN_rat_, beta_;
+    std::optional<double> Rs_, Rbar_; // empty: estimate from the wall velocity
+    double tau_s_;
     std::string nuc_type_;
     std::optional<LifetimeDistribution> lt_dist_;
 
@@ -279,19 +306,6 @@ class PTParams {
      * @brief Stream the parameter block.
      */
     virtual void write_params(std::ostream& os) const;
-
-    /**
-     * @brief Replace the wall velocity, optionally rescaling the length scales that depend on it.
-     *
-     * Used to build a copy of the parameters carrying a wall velocity that was
-     * solved for (see Hydrodynamics::LTEWallSolver).
-     *
-     * @param vw              New wall velocity, 0 < vw < 1.
-     * @param rescale_lengths If true, set \f$R_* = \f$ Rs_approx(vw, beta) and,
-     *                        when Rbar was supplied (not the -1 sentinel),
-     *                        \f$\bar R = \f$ Rbar_approx(vw, beta).
-     */
-    void set_vw(double vw, bool rescale_lengths);
 
   private:
     bool is_valid_model(const std::string& model, const std::vector<std::string>& allowed_models) const;
@@ -309,25 +323,34 @@ class PTParams_Bag : public PTParams {
      *
      * `cpsq` and `cmsq` default to 1/3 when not provided.
      */
-    PTParams_Bag(double vw, double alN, double TN, double beta, double Rs, double Rbar, const std::string nuc_type, const Universe& un);
+    PTParams_Bag(double alN, double TN, double beta, double Rs, double Rbar, const std::string nuc_type, const Universe& un);
     /**
      * @brief Full constructor specifying speeds of sound squared.
      *
      * @param cpsq Sound speed squared in symmetric phase.
      * @param cmsq Sound speed squared in broken phase.
      */
-    PTParams_Bag(double vw, double alN, double TN, double beta, double Rs, double Rbar, const std::string nuc_type, const Universe& un, double cpsq, double cmsq);
+    PTParams_Bag(double alN, double TN, double beta, double Rs, double Rbar, const std::string nuc_type, const Universe& un, double cpsq, double cmsq);
+    /**
+     * @brief Full constructor also specifying the enthalpy ratio of the template model.
+     *
+     * @param psiN \f$\Psi_N = w_b(T_N)/w_s(T_N)\f$, \f$0 < \Psi_N \le 1\f$. Only used
+     *             when the wall velocity is solved for in LTE; with the default
+     *             \f$\Psi_N = 1\f$ there is no LTE obstruction and the wall runs away.
+     */
+    PTParams_Bag(double alN, double TN, double beta, double Rs, double Rbar, const std::string nuc_type, const Universe& un, double cpsq, double cmsq, double psiN);
 
     ModelType eos() const override { return ModelType::Bag; }
 
     double cpsq() const override { return cpsq_; }
     double cmsq() const override { return cmsq_; }
+    double psiN() const override { return psiN_; }
 
   protected:
     void write_params(std::ostream& os) const override;
 
   private:
-    const double cpsq_, cmsq_;
+    const double cpsq_, cmsq_, psiN_;
     bool is_valid_csq(double csq) const;
 };
 
@@ -413,15 +436,15 @@ public:
    *
    * Beta and Rs are computed internally from the EOS.
    */
-  PTParams_Veff(double vw, double alN, double TN, const EquationOfState& eos_data);
+  PTParams_Veff(double alN, double TN, const EquationOfState& eos_data);
   /**
    * @brief Full constructor feeding all GW parameters explicitly.
    */
-  PTParams_Veff(double vw, double alN, double TN, double beta, double Rs, double Rbar, const std::string nuc_type, const Universe& un, const EquationOfState& eos_data);
+  PTParams_Veff(double alN, double TN, double beta, double Rs, double Rbar, const std::string nuc_type, const Universe& un, const EquationOfState& eos_data);
 
   // Backward compatibile
-  PTParams_Veff(double vw, double alN, double TN, const std::string& veff_eos_filename);
-  PTParams_Veff(double vw, double alN, double TN, double beta, double Rs, double Rbar, const std::string nuc_type, const Universe& un, const std::string& veff_eos_filename);
+  PTParams_Veff(double alN, double TN, const std::string& veff_eos_filename);
+  PTParams_Veff(double alN, double TN, double beta, double Rs, double Rbar, const std::string nuc_type, const Universe& un, const std::string& veff_eos_filename);
 
   ModelType eos() const override { return ModelType::Veff; }
 
@@ -474,7 +497,7 @@ public:
    * Together with alN_munu() and the sound speeds this characterises the
    * LTE wall velocity in the template model (arXiv:2303.10171).
    */
-  double psiN() const { return wb_val(1.0) / ws_val(1.0); }
+  double psiN() const override { return wb_val(1.0) / ws_val(1.0); }
 
   /**
    * @brief Thermodynamic consistency of the EoS: \f$w/(T\,dp/dT) - 1\f$.
@@ -486,14 +509,6 @@ public:
    * @param broken If true use the broken phase, otherwise the symmetric phase.
    */
   double entropy_consistency(double TTN, bool broken) const;
-
-  /**
-   * @brief Copy of these parameters with a different wall velocity.
-   *
-   * @param vw              New wall velocity.
-   * @param rescale_lengths If true, rescale Rs (and Rbar, if supplied) with vw.
-   */
-  std::unique_ptr<PTParams_Veff> with_vw(double vw, bool rescale_lengths = true) const;
 
   #ifdef ENABLE_MATPLOTLIB
   void plot_thermo(const std::string& filename="thermo.png") const; // Plots e(T), p(T), w(T)

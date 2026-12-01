@@ -4,14 +4,21 @@
 #include "hydrograv.hpp"
 
 /*
-    This example computes the bubble-wall velocity in local thermal
-    equilibrium (LTE) from a tabulated equation of state, then uses it to
-    build the fluid profile and gravitational wave spectrum.
+    This example builds fluid profiles whose bubble-wall velocity is solved
+    for in local thermal equilibrium (LTE), then computes the gravitational
+    wave spectrum.
 
     In LTE, entropy is conserved across the wall, which adds the junction
     condition gamma+ T+ = gamma- T- to the usual energy-momentum conditions.
     That extra condition fixes the wall velocity
-    (Ai, Laurent & van de Vis, arXiv:2303.10171).
+    (Ai, Laurent & van de Vis, arXiv:2303.10171). Constructing
+    Hydrodynamics::FluidProfile without a wall velocity solves for it as part
+    of the matching; FluidProfile(params, vw) instead takes a given vw.
+
+    The same transition is described twice:
+      1. a tabulated equation of state (PTParams_Veff), the general case;
+      2. the template (bag) model (PTParams_Bag with psiN), for which the
+         temperatures follow from the enthalpies analytically.
 
     Usage:  ./bin/run_lte_wall_velocity [alN] [psiN]
       alN   template-model strength parameter at T_N     (default 0.05)
@@ -28,7 +35,14 @@ int main(int argc, char* argv[]) {
     const auto nuc_type = PhaseTransition::dflt_PTParams::nuc_type;
 
     /*
-        Mock equation of state: the template (bag) model with c_s^2 = c_b^2 = 1/3,
+        Rs and Rbar are not supplied: they are estimated from the solved wall
+        velocity when the GW spectrum is computed (PTParams::Rs(vw), Rbar(vw)).
+    */
+    const auto Rs = PhaseTransition::PTParams::length_from_vw;
+    const auto Rbar = PhaseTransition::PTParams::length_from_vw;
+
+    /*
+        1. Mock equation of state: the template (bag) model with c_s^2 = c_b^2 = 1/3,
             p_s = a_s T^4/3 - eps,  e_s = a_s T^4 + eps,
             p_b = a_b T^4/3,        e_b = a_b T^4,
         with a_b = psiN * a_s and eps = alN * a_s * TN^4, so that
@@ -61,51 +75,49 @@ int main(int argc, char* argv[]) {
     */
     eos.smoothing = 0.0;
 
-    /*
-        The wall velocity passed here is a placeholder: the solver ignores it.
-        Rs and Rbar are rescaled to the solved wall velocity.
-    */
-    const double vw_placeholder = 0.5;
-    const auto Rs = PhaseTransition::Rs_approx(vw_placeholder, beta);
-    const auto Rbar = PhaseTransition::Rbar_approx(vw_placeholder, beta);
-    const PhaseTransition::PTParams_Veff base(vw_placeholder, alN, TN, beta, Rs, Rbar, nuc_type, un, eos);
+    const PhaseTransition::PTParams_Veff params_veff(alN, TN, beta, Rs, Rbar, nuc_type, un, eos);
 
     /*
-        Solve for the LTE wall velocity. The scan of the entropy residual
-        Delta(vw) = gamma+ T+ / (gamma- T-) - 1 is written to disk for inspection.
+        2. The same transition in the template model: psiN is the extra input
+           that the LTE condition needs beyond (alN, c_s, c_b).
     */
-    const Hydrodynamics::LTEWallSolver lte(base);
-    const auto res = lte.solve();
-    Hydrodynamics::LTEWallSolver::write_scan(res, "lte_scan.csv");
+    const PhaseTransition::PTParams_Bag params_bag(alN, TN, beta, Rs, Rbar, nuc_type, un, 1.0 / 3.0, 1.0 / 3.0, psiN);
 
-    std::cout << "\n  alN = " << alN << ", psiN = " << psiN << "\n"
-              << "  status = " << Hydrodynamics::to_string(res.status) << "\n"
-              << "  vJ     = " << res.vJ << "\n";
+    std::cout << "\n  alN = " << alN << ", psiN = " << psiN << "\n";
 
-    if (res.status != Hydrodynamics::LTEStatus::Converged) {
-        return 0;
+    try {
+        /*
+            No wall velocity given: it is solved for in LTE. A transition
+            without an LTE steady state (runaway or no expansion) throws
+            Hydrodynamics::LTEError, which carries the scanned residual.
+        */
+        const Hydrodynamics::FluidProfile profile(params_veff);
+        const Hydrodynamics::FluidProfile profile_bag(params_bag);
+
+        const auto& res = *profile.lte_result();
+        Hydrodynamics::LTEWallSolver::write_scan(res, "lte_scan.csv");
+
+        std::cout << "  Veff EoS:       vw = " << profile.vw() << " (" << profile.mode_str() << ", vJ = " << res.vJ << ")\n"
+                  << "                  T+/TN = " << profile.wall_state().TpTN << ", T-/TN = " << profile.wall_state().TmTN
+                  << ", v+ = " << profile.wall_state().vp << ", v- = " << profile.wall_state().vm << "\n"
+                  << "  template model: vw = " << profile_bag.vw() << " (" << profile_bag.mode_str() << ")\n\n";
+
+        profile.write("fluid_profile_lte.csv");
+
+        const auto kRs_vals = logspace(-3.0, 3.0, 100);
+        const auto dtau = 10.0 * params_veff.Rs(profile.vw());
+        const auto OmegaGW = Spectrum::GWSpec(kRs_vals, profile, dtau);
+        OmegaGW.write("gw_spectrum_lte.csv");
+
+        #ifdef ENABLE_MATPLOTLIB
+        profile.plot("fluid_profile_lte.png");
+        OmegaGW.plot("gw_spectrum_lte.png");
+        #endif
+    } catch (const Hydrodynamics::LTEError& e) {
+        Hydrodynamics::LTEWallSolver::write_scan(e.result(), "lte_scan.csv");
+        std::cout << "  status = " << Hydrodynamics::to_string(e.result().status)
+                  << ", vJ = " << e.result().vJ << ": no LTE wall velocity\n";
     }
-
-    std::cout << "  vw     = " << res.vw << " (mode " << res.mode << ")\n"
-              << "  T+/TN = " << res.wall.TpTN << ", T-/TN = " << res.wall.TmTN
-              << ", v+ = " << res.wall.vp << ", v- = " << res.wall.vm << "\n\n";
-
-    /*
-        res.params carries the solved wall velocity and must outlive anything
-        built from it (FluidProfile and PowerSpec keep a pointer to it).
-    */
-    const Hydrodynamics::FluidProfile profile(*res.params);
-    profile.write("fluid_profile_lte.csv");
-
-    const auto kRs_vals = logspace(-3.0, 3.0, 100);
-    const auto dtau = 10.0 * res.params->Rs();
-    const auto OmegaGW = Spectrum::GWSpec(kRs_vals, *res.params, dtau);
-    OmegaGW.write("gw_spectrum_lte.csv");
-
-    #ifdef ENABLE_MATPLOTLIB
-    profile.plot("fluid_profile_lte.png");
-    OmegaGW.plot("gw_spectrum_lte.png");
-    #endif
 
     return 0;
 }

@@ -23,7 +23,7 @@ int main(int argc, char* argv[]) {
     auto cmsq = PhaseTransition::dflt_PTParams::cmsq;
     auto nuc_type = PhaseTransition::dflt_PTParams::nuc_type;
 
-    const PhaseTransition::PTParams_Bag params(vw, alN, TN, beta, Rs, Rbar, nuc_type, un, cpsq, cmsq);
+    const PhaseTransition::PTParams_Bag params(alN, TN, beta, Rs, Rbar, nuc_type, un, cpsq, cmsq);
 
     // Momentum values
     const auto kRs_vals = logspace(-3.0, 3.0, 100);
@@ -32,11 +32,11 @@ int main(int argc, char* argv[]) {
     const auto dtau = 10.0 * Rs;
 
     // This can instead be estimated using the non-linear timescale of the fluid:
-    // const Hydrodynamics::FluidProfile profile(params);
-    // const auto dtau = Spectrum::get_nl_timescale(profile);
+    const Hydrodynamics::FluidProfile profile(params, vw);
+    // const auto dtau = Spectrum::get_nl_timescale(params.Rs(vw), profile);
 
     // GW power spectrum
-    Spectrum::PowerSpec OmegaGW = Spectrum::GWSpec(kRs_vals, params, dtau);
+    Spectrum::PowerSpec OmegaGW = Spectrum::GWSpec(kRs_vals, profile, dtau);
 
     auto snr_list = get_SNR(OmegaGW.freq(), OmegaGW.P());
     for (const auto& snr_result : snr_list) {

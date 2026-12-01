@@ -74,7 +74,7 @@ state_type dydv_vec(double v, const state_type& y, double vw, double cmsq, doubl
 /*************************************************************************************/
 
 // Warning: doesn't work for w profile yet!
-void generate_streamplot_data(const PhaseTransition::PTParams& params, int xi_pts, int v_pts, const std::string& filename) {
+void generate_streamplot_data(const PhaseTransition::PTParams& params, double vw, int xi_pts, int v_pts, const std::string& filename) {
     // EoM parametrised by time coord tau
     auto dxi_dtau = [] (double xi, double v, const double csq) {
         return xi * ((xi-v)*(xi-v) - csq * (1-xi*v)*(1-xi*v));
@@ -100,7 +100,7 @@ void generate_streamplot_data(const PhaseTransition::PTParams& params, int xi_pt
     const auto v_vals = linspace(v_min, v_max, v_pts);
 
     for (double xi : xi_vals) {
-        const auto csq = (xi < params.vw()) ? params.cmsq() : params.cpsq();
+        const auto csq = (xi < vw) ? params.cmsq() : params.cpsq();
         for (const auto v : v_vals) {
             // Avoid division by zero
             if (std::abs(1 - xi * v) < 1e-6) continue;
@@ -118,8 +118,8 @@ void generate_streamplot_data(const PhaseTransition::PTParams& params, int xi_pt
     return;
 }
 
-void generate_streamplot_data(const PhaseTransition::PTParams& params) {
-    generate_streamplot_data(params, 30, 30, "streamplot_data.csv");
+void generate_streamplot_data(const PhaseTransition::PTParams& params, double vw) {
+    generate_streamplot_data(params, vw, 30, 30, "streamplot_data.csv");
     return;
 }
 
@@ -262,6 +262,29 @@ double jouguet_velocity_veff(const PhaseTransition::PTParams_Veff& params) {
     return vJ_det;
 }
 
+namespace {
+
+// vp(vm, alp) from the mu-nu matching conditions (detonation branch)
+double vp_from_matching_munu(double vm, double alp, double cmsq) {
+    const auto sgn = 1.0; // for detonations
+
+    const auto fac1 = 1.0 / (2.0 * (1.0 / (3.0 * cmsq) + alp));
+    const auto fac2 = 1.0 / (3.0 * vm);
+    const auto fac3 = fac2 - vm / (3.0 * cmsq);
+
+    return fac1 * (fac2 + vm / (3.0 * cmsq) + sgn * std::sqrt(fac3 * fac3 + 4.0 * alp * alp + 4.0 * (1.0/cmsq - 1.0) * alp / 3.0));
+}
+
+} // namespace
+
+double jouguet_velocity(const PhaseTransition::PTParams& params) {
+    if (params.eos() == PhaseTransition::PTParams::ModelType::Veff) {
+        return jouguet_velocity_veff(dynamic_cast<const PhaseTransition::PTParams_Veff&>(params));
+    }
+    const auto cmsq = params.cmsq();
+    return vp_from_matching_munu(std::sqrt(cmsq), params.alN(), cmsq); // vJ = vp(|vm|=cm, alN)
+}
+
 /****************************** FluidProfile class ******************************/
 
     /********************** Notation for fluid parameters **********************/
@@ -278,13 +301,10 @@ double jouguet_velocity_veff(const PhaseTransition::PTParams_Veff& params) {
     /*   As above, but ending with 'UF'                                        */
     /***************************************************************************/
 
-FluidProfile::FluidProfile(const PhaseTransition::PTParams& params, const size_t n, const bool dev_log)
-    : FluidProfile(params, params.vw(), n, dev_log) {}
-
-FluidProfile::FluidProfile(const PhaseTransition::PTParams& params, double vw, size_t n, bool dev_log)
+FluidProfile::FluidProfile(InitOnly, const PhaseTransition::PTParams& params, bool dev_log)
     : params_(&params),
       cpsq_(params.cpsq()), cmsq_(params.cmsq()),
-      vw_(vw), alN_(params.alN()),
+      vw_(std::numeric_limits<double>::quiet_NaN()), alN_(params.alN()),
       alp_min_(std::numeric_limits<double>::quiet_NaN()), 
       alp_max_(std::numeric_limits<double>::quiet_NaN()),
       mode_(),
@@ -292,71 +312,297 @@ FluidProfile::FluidProfile(const PhaseTransition::PTParams& params, double vw, s
       shock_flag_(true),
       dev_log_(dev_log)
     {
+        switch (params.eos()) {
+            case PhaseTransition::PTParams::ModelType::Bag:
+                bag_params_ = &dynamic_cast<const PhaseTransition::PTParams_Bag&>(params);
+                break;
+            case PhaseTransition::PTParams::ModelType::Veff:
+                veff_params_ = &dynamic_cast<const PhaseTransition::PTParams_Veff&>(params);
+                break;
+            default:
+                throw std::runtime_error("Unknown EOS type");
+        }
+    }
+
+FluidProfile::FluidProfile(const PhaseTransition::PTParams& params, double vw, size_t n, bool dev_log)
+    : FluidProfile(InitOnly{}, params, dev_log)
+    {
+        if (!(vw > 0.0 && vw < 1.0)) {
+            throw std::invalid_argument("Unphysical wall velocity passed into FluidProfile. Must have 0 < vw < 1.");
+        }
+        vw_ = vw;
+
         std::optional<logging::ScopedVerbosity> dev_verbosity;
         if (dev_log_) {
             dev_verbosity.emplace(logging::Level::Debug);
         }
 
-        std::vector<prof_type> profiles;
-
-        // define hydrodynamic mode for bag model
-        const auto mode_bag = get_mode_bag(vw_, cmsq_, alN_);
-
-        // check alN large enough for shock (deflag/hybrid only)
-        if (mode_ == 0 || mode_ == 1) {
-            const auto alp_minmax = get_alp_minmax(vw_);
-            alp_min_ = alp_minmax[0];
-            alp_max_ = alp_minmax[1];
-
-            // alN > alp > alp_min (can't properly constrain from above since we need alp)
-            if (alN_ <= alp_min_) throw std::runtime_error("alN too small for shock!");
-        }
-
-        // calculate fluid profiles v(xi), w(xi), la(xi)
-        switch (params.eos()) {
-            case PhaseTransition::PTParams::ModelType::Bag:
-                if (cpsq_ == 1.0 / 3.0 && cmsq_ == cpsq_) { // bag
-                    HG_LOG(Info) << "Constructing fluid profile using bag equation of state (cp=cm=1/sqrt(3))...";
-                } else { // mu nu
-                    HG_LOG(Info) << "Constructing fluid profile using mu-nu (modified bag) equation of state (cp=" << std::sqrt(cpsq_) << ", cm=" << std::sqrt(cmsq_) << ")...";
-                }
-
-                bag_params_ = &dynamic_cast<const PhaseTransition::PTParams_Bag&>(params);
-                mode_ = mode_bag;
-                profiles = solve_profile(n);
-                break;
-            case PhaseTransition::PTParams::ModelType::Veff:
-                HG_LOG(Info) << "Constructing fluid profile using generic equation of state from Veff...";
-
-                veff_params_ = &dynamic_cast<const PhaseTransition::PTParams_Veff&>(params);
-                // mode_ = get_mode_veff(vw_, cmsq_);
-                try {
-                    mode_ = get_mode_veff(vw_, cmsq_);
-                    HG_LOG(Info) << "Determined hydrodynamic mode from EoS successfully!";
-                } catch (std::exception& e) {
-                    HG_LOG(Warn) << e.what() << " Using get_mode_bag() to estimate hydrodynamic mode instead!";
-                    mode_ = mode_bag;
-                }
-
-                // check if hydrodynamic modes agree between bag and veff
-                if (mode_ != mode_bag) {
-                    HG_LOG(Warn) << "hydrodynamic modes do not agree between mu-nu (mode=" << mode_bag << ") and Veff (mode=" << mode_ << ") EoS! Using hydrodynamic mode from Veff.";
-                }
-
-                profiles = solve_profile_veff(n);
-                break;
-            default:
-                throw std::runtime_error("Unknown EOS type");
-        }
-
-        xi_vals_ = profiles[0];
-        v_vals_ = profiles[1];
-        w_vals_ = profiles[2];
-        T_vals_ = profiles[3];
-        la_vals_ = profiles[4];
-
-        HG_LOG(Info) << "Fluid profile constructed!";
+        solve_given_vw(n);
     }
+
+FluidProfile::FluidProfile(const PhaseTransition::PTParams& params)
+    : FluidProfile(params, LTEOptions{}) {}
+
+FluidProfile::FluidProfile(const PhaseTransition::PTParams& params, const LTEOptions& opts, size_t n, bool dev_log)
+    : FluidProfile(InitOnly{}, params, dev_log)
+    {
+        std::optional<logging::ScopedVerbosity> dev_verbosity;
+        if (dev_log_) {
+            dev_verbosity.emplace(logging::Level::Debug);
+        }
+
+        solve_lte(opts, n);
+    }
+
+void FluidProfile::solve_given_vw(size_t n) {
+    std::vector<prof_type> profiles;
+
+    // define hydrodynamic mode for bag model
+    const auto mode_bag = get_mode_bag(vw_, cmsq_, alN_);
+
+    // check alN large enough for shock (deflag/hybrid only)
+    if (mode_ == 0 || mode_ == 1) {
+        const auto alp_minmax = get_alp_minmax(vw_);
+        alp_min_ = alp_minmax[0];
+        alp_max_ = alp_minmax[1];
+
+        // alN > alp > alp_min (can't properly constrain from above since we need alp)
+        if (alN_ <= alp_min_) throw std::runtime_error("alN too small for shock!");
+    }
+
+    // calculate fluid profiles v(xi), w(xi), la(xi)
+    if (bag_params_) {
+        if (cpsq_ == 1.0 / 3.0 && cmsq_ == cpsq_) { // bag
+            HG_LOG(Info) << "Constructing fluid profile using bag equation of state (cp=cm=1/sqrt(3))...";
+        } else { // mu nu
+            HG_LOG(Info) << "Constructing fluid profile using mu-nu (modified bag) equation of state (cp=" << std::sqrt(cpsq_) << ", cm=" << std::sqrt(cmsq_) << ")...";
+        }
+
+        mode_ = mode_bag;
+        profiles = solve_profile(n);
+    } else {
+        HG_LOG(Info) << "Constructing fluid profile using generic equation of state from Veff...";
+
+        try {
+            mode_ = get_mode_veff(vw_, cmsq_);
+            HG_LOG(Info) << "Determined hydrodynamic mode from EoS successfully!";
+        } catch (std::exception& e) {
+            HG_LOG(Warn) << e.what() << " Using get_mode_bag() to estimate hydrodynamic mode instead!";
+            mode_ = mode_bag;
+        }
+
+        // check if hydrodynamic modes agree between bag and veff
+        if (mode_ != mode_bag) {
+            HG_LOG(Warn) << "hydrodynamic modes do not agree between mu-nu (mode=" << mode_bag << ") and Veff (mode=" << mode_ << ") EoS! Using hydrodynamic mode from Veff.";
+        }
+
+        profiles = solve_profile_veff(n);
+    }
+
+    xi_vals_ = profiles[0];
+    v_vals_ = profiles[1];
+    w_vals_ = profiles[2];
+    T_vals_ = profiles[3];
+    la_vals_ = profiles[4];
+
+    HG_LOG(Info) << "Fluid profile constructed!";
+}
+
+void FluidProfile::reset_trial(double vw) {
+    if (!(vw > 0.0 && vw < 1.0)) {
+        throw std::invalid_argument("Unphysical trial wall velocity. Must have 0 < vw < 1.");
+    }
+    vw_ = vw;
+
+    // solve_profile_veff() overwrites the sound speeds with their values at the wall
+    cpsq_ = params_->cpsq();
+    cmsq_ = params_->cmsq();
+    shock_flag_ = true;
+    wall_state_ = WallState{};
+
+    const auto mode_bag = get_mode_bag(vw_, cmsq_, alN_);
+
+    const auto alp_minmax = get_alp_minmax(vw_);
+    alp_min_ = alp_minmax[0];
+    alp_max_ = alp_minmax[1];
+    if (alN_ <= alp_min_) throw std::runtime_error("alN too small for shock!");
+
+    if (veff_params_) {
+        try {
+            mode_ = get_mode_veff(vw_, cmsq_);
+        } catch (const std::exception&) {
+            mode_ = mode_bag;
+        }
+    } else {
+        mode_ = mode_bag;
+    }
+}
+
+FluidProfile::WallSolution FluidProfile::solve_wall(size_t n) {
+    if (!(mode_ == 0 || mode_ == 1)) {
+        throw std::runtime_error("solve_wall: only deflagrations and hybrids are solved for the wall state");
+    }
+    return veff_params_ ? solve_wall_veff(n) : solve_wall_bag(n);
+}
+
+FluidProfile::WallSolution FluidProfile::solve_wall_veff(size_t n) {
+    auto dydv = [this] (double vUF, const state_type& y) -> state_type {
+        return dydv_vec(vUF, y, vw_, veff_params_->csq_b(y[2]), veff_params_->csq_s(y[2]));
+    };
+
+    WallSolution sol;
+    const auto prof = shoot_wall_veff(dydv, n, nullptr, sol);
+
+    const auto vm = (mode_ == 0) ? vw_ : std::sqrt(veff_params_->csq_b(sol.TmTN)); // vm=vw (deflagration), vm=cm (hybrid)
+    const auto wmwN = veff_params_->wb_val(sol.TmTN) / veff_params_->wN();
+
+    sol.wall = wall_state_from_shot_veff(prof.first, prof.second, vm, wmwN, sol.TmTN);
+    sol.ok = true;
+    return sol;
+}
+
+FluidProfile::WallSolution FluidProfile::solve_wall_bag(size_t n) {
+    auto dydv = [this] (double vUF, const state_type& y) -> state_type {
+        return dydv_vec(vUF, y, vw_, cmsq_, cpsq_);
+    };
+
+    WallSolution sol;
+    sol.vpUF = find_vpUF(dydv);
+
+    const auto prof = deflagration_profile(dydv, sol.vpUF, true, n);
+    const auto& y_sol = std::get<1>(prof); // runs from the wall to the shock
+    const bool shock_flag = std::get<2>(prof);
+
+    const auto cp = std::sqrt(cpsq_);
+    const auto xi_sh = (shock_flag) ? cp : std::max(y_sol.back()[0], cp);
+    if (xi_sh > 1.0) {
+        throw std::runtime_error("Shock must be less than speed of light (cp <= xi_sh < 1)");
+    }
+
+    const auto wpwN = y_sol.front()[1];
+    const auto vp = mu(vw_, std::abs(sol.vpUF));
+    const auto vm = (mode_ == 0) ? -vw_ : -std::sqrt(cmsq_);
+
+    // same admissibility checks on alpha_+ as solve_profile()
+    const auto alp = get_alp_wall(vp, std::abs(vm));
+    if (alp >= alN_) throw std::runtime_error("alpha_+ must be < alpha_N");
+    if (alp < alp_min_) throw std::runtime_error("alpha_+ too small for shock");
+    if (alp > alp_max_) throw std::runtime_error("alpha_+ too large for shock");
+
+    sol.wall = wall_state_bag(vp, vm, wpwN, xi_sh);
+    sol.ok = true;
+    return sol;
+}
+
+WallState FluidProfile::wall_state_bag(double vp, double vm, double wpwN, double xi_sh) const {
+    // template model (arXiv:2303.10171): w_s/w_N = (T/T_N)^mu, w_b/w_N = psiN (T/T_N)^nu
+    const auto mu_s = 1.0 + 1.0 / cpsq_;
+    const auto nu_b = 1.0 + 1.0 / cmsq_;
+    const auto wmwN = w_from_matching(wpwN, vp, vm);
+
+    WallState ws;
+    ws.vp = std::abs(vp);
+    ws.vm = std::abs(vm);
+    ws.wpwN = wpwN;
+    ws.wmwN = wmwN;
+    ws.TpTN = std::pow(wpwN, 1.0 / mu_s);
+    ws.TmTN = std::pow(wmwN / params_->psiN(), 1.0 / nu_b);
+    ws.xi_sh = xi_sh;
+    return ws;
+}
+
+WallState FluidProfile::solve_wall_state(const PhaseTransition::PTParams& params, double vw, size_t n) {
+    FluidProfile fp(InitOnly{}, params, false);
+    fp.reset_trial(vw);
+    return fp.solve_wall(n).wall;
+}
+
+void FluidProfile::solve_lte(const LTEOptions& opts, size_t n) {
+    constexpr double nan = std::numeric_limits<double>::quiet_NaN();
+    const auto vJ = jouguet_velocity(*params_);
+
+    if (veff_params_) {
+        HG_LOG(Info) << "Solving for the LTE wall velocity (Veff EoS: alN_munu=" << veff_params_->alN_munu()
+                     << ", psiN=" << veff_params_->psiN() << ", vJ=" << vJ << ")...";
+
+        const auto inconsistency = max_entropy_inconsistency(*veff_params_);
+        if (inconsistency > config::lte_entropy_consistency_tol) {
+            HG_LOG(Warn) << "EoS is not thermodynamically consistent: max |w/(T dp/dT) - 1| = " << inconsistency
+                         << ". The LTE condition gamma+ T+ = gamma- T- assumes w = T dp/dT, so the wall velocity may be unreliable.";
+        }
+    } else {
+        HG_LOG(Info) << "Solving for the LTE wall velocity (template model: alN=" << alN_ << ", psiN=" << params_->psiN()
+                     << ", cp^2=" << cpsq_ << ", cm^2=" << cmsq_ << ", vJ=" << vJ << ")...";
+
+        if (params_->psiN() >= 1.0) {
+            HG_LOG(Warn) << "psiN = 1: equal degrees of freedom in both phases give no LTE obstruction, so the wall runs away. "
+                         << "Pass psiN = wb(TN)/ws(TN) < 1 to PTParams_Bag.";
+        }
+    }
+
+    // Each trial costs an inner shooting, so never solve the same vw twice. The cached
+    // solution at the root is reused below to build the profile without shooting again.
+    std::map<double, WallSolution> cache;
+    auto resi = [this, &cache, &opts, nan](double v) -> double {
+        auto it = cache.find(v);
+        if (it == cache.end()) {
+            WallSolution sol;
+            {
+                // trial solves report fallbacks as warnings; they are expected during the search
+                logging::ScopedLevel quiet(logging::Level::Error);
+                try {
+                    reset_trial(v);
+                    sol = solve_wall(opts.profile_n);
+                } catch (const std::exception&) {
+                    sol.ok = false;
+                }
+            }
+            it = cache.emplace(v, sol).first;
+        }
+        return it->second.ok ? lte_entropy_residual(it->second.wall) : nan;
+    };
+
+    lte_ = detail::find_lte_root(vJ, opts, resi);
+    HG_LOG(Debug) << "LTE wall velocity: " << cache.size() << " trial wall velocities solved";
+
+    if (lte_->status != LTEStatus::Converged) {
+        std::string msg = "FluidProfile: no LTE steady state (" + to_string(lte_->status) + ", vJ=" + std::to_string(vJ) + ").";
+        if (lte_->status == LTEStatus::Runaway) {
+            msg += " The driving force exceeds the maximal hydrodynamic obstruction.";
+            if (bag_params_ && params_->psiN() >= 1.0) msg += " For the bag/mu-nu EoS pass psiN < 1 to PTParams_Bag.";
+        } else if (lte_->status == LTEStatus::NoExpansion) {
+            msg += " The driving force is too weak to sustain an expanding wall.";
+        }
+        msg += " Pass a wall velocity to FluidProfile(params, vw) to build a profile anyway.";
+        throw LTEError(msg, *lte_);
+    }
+
+    const auto vw = lte_->vw;
+    resi(vw); // find_lte_root evaluates the root, so this is a cache hit
+    const auto& seed = cache.at(vw);
+
+    reset_trial(vw);
+    HG_LOG(Info) << "Constructing fluid profile at the LTE wall velocity vw=" << vw << "...";
+
+    const auto profiles = veff_params_ ? solve_profile_veff(static_cast<int>(n), &seed) : solve_profile(static_cast<int>(n), &seed);
+
+    xi_vals_ = profiles[0];
+    v_vals_ = profiles[1];
+    w_vals_ = profiles[2];
+    T_vals_ = profiles[3];
+    la_vals_ = profiles[4];
+
+    lte_->mode = mode_;
+    lte_->wall = wall_state_;
+
+    HG_LOG(Info) << "LTE wall velocity: vw=" << vw << " (" << mode_str() << ", vw/vJ=" << vw / vJ
+                 << ", residual=" << lte_entropy_residual(wall_state_) << ")";
+    if (vw / vJ > config::lte_near_vJ_warn) {
+        HG_LOG(Warn) << "LTE wall velocity is close to the Jouguet velocity (vw/vJ=" << vw / vJ
+                     << "). The steady-state assumption may not hold here (see arXiv:2402.15408).";
+    }
+    HG_LOG(Info) << "Fluid profile constructed!";
+}
 
 // Public functions
 std::string FluidProfile::mode_str() const {
@@ -461,14 +707,7 @@ double FluidProfile::get_alp_wall(double vp, double vm) const {
 }
 
 double FluidProfile::vp_from_matching(double vm, double alp) const { // vp(vm,alp) from matching eqs
-    const auto sgn = 1.0; // for detonations
-    // const auto sgn = (abs(vm) > std::sqrt(cmsq_)) ? 1.0 : -1.0;
-
-    const auto fac1 = 1.0 / (2.0 * (1.0 / (3.0 * cmsq_) + alp));
-    const auto fac2 = 1.0 / (3.0 * vm);
-    const auto fac3 = fac2 - vm / (3.0 * cmsq_);
-
-    return fac1 * (fac2 + vm / (3.0 * cmsq_) + sgn * std::sqrt(fac3 * fac3 + 4.0 * alp * alp + 4.0 * (1.0/cmsq_ - 1.0) * alp / 3.0));
+    return vp_from_matching_munu(vm, alp, cmsq_);
 }
 
 double FluidProfile::vm_from_matching(double vp, double alp) const { // inverse of vp(vm,alp)
@@ -1209,7 +1448,7 @@ double FluidProfile::w_from_matching(double wp, double vp, double vm) const {
 }
 /*****************************************************************************************/
 
-std::vector<prof_type> FluidProfile::solve_profile(int n) {
+std::vector<prof_type> FluidProfile::solve_profile(int n, const WallSolution* seed) {
     // check valid hydrodynamic mode
     if (!(mode_ == 0 || mode_ == 1 || mode_ == 2)) {
             throw std::runtime_error("Hydrodynamic mode must be: 0 (deflagration), 1 (hybrid) or 2 (detonation)");
@@ -1235,7 +1474,7 @@ std::vector<prof_type> FluidProfile::solve_profile(int n) {
         // hybrid and deflagration ICs the same for xi_w < xi < xi_sh
         // v(xi_sh) = v1UF, w(xi_sh) = w1wN, T(xi_sh) = T1TN
 
-        const auto vpUF = find_vpUF(dydv);
+        const auto vpUF = seed ? seed->vpUF : find_vpUF(dydv);
         const auto vp = mu(vw_, vpUF);
 
         const auto prof_tmp = deflagration_profile(dydv, vpUF, true, n);
@@ -1295,6 +1534,8 @@ std::vector<prof_type> FluidProfile::solve_profile(int n) {
 
             w_end_val = w_from_matching(wpwN, vp, vm); // wm/wN, from matching condition at wall
             T_end_val = get_TmTN(w_end_val);
+
+            wall_state_ = wall_state_bag(vp, vm, wpwN, xi_sh); // template-model temperatures
             la_end_val = lambda_b(w_end_val);
 
             HG_LOG(Debug) << "Deflagration profile:\n"
@@ -1324,6 +1565,7 @@ std::vector<prof_type> FluidProfile::solve_profile(int n) {
 
             const auto vp = mu(vw_, abs(vpUF));
             const auto wmwN = w_from_matching(wpwN, vp, vm);
+            wall_state_ = wall_state_bag(vp, vm, wpwN, xi_sh); // template-model temperatures
 
             const auto TmTN = get_TmTN(wmwN);
 
@@ -1475,7 +1717,64 @@ std::vector<prof_type> FluidProfile::solve_profile(int n) {
     return {xi_sol, v_sol, w_sol, T_sol, la_sol};
 }
 
-std::vector<prof_type> FluidProfile::solve_profile_veff(int n) {
+std::pair<std::vector<double>, std::vector<state_type>> FluidProfile::shoot_wall_veff(const deriv_func& dydv, size_t n, const WallSolution* seed, WallSolution& sol) {
+    // With a seed, the T- roots are reused but the shock checks are redone at resolution n,
+    // so the result is identical to an unseeded solve at the same wall velocity.
+    auto vm_of = [this] (double TmTN) { return (mode_ == 0) ? vw_ : std::sqrt(veff_params_->csq_b(TmTN)); }; // vm=vw (deflagration), vm=cm (hybrid)
+    auto wmwN_of = [this] (double TmTN) { return veff_params_->wb_val(TmTN) / veff_params_->wN(); };
+
+    sol.TmTN_primary = seed ? seed->TmTN_primary : find_TmTN_veff(dydv);
+    sol.TmTN = sol.TmTN_primary;
+    sol.fallback = false;
+    auto prof_tmp = deflagration_profile_veff(dydv, vm_of(sol.TmTN), wmwN_of(sol.TmTN), sol.TmTN, false, true, n);
+
+    // check convergence of profile
+    const bool pass = check_shock_convergence(prof_tmp.first, prof_tmp.second);
+    if (!pass) { // fallback method
+        HG_LOG(Warn) << "Shock residual above tolerance. Using mu-nu fallback method for shock finding!";
+        sol.TmTN_fallback = (seed && std::isfinite(seed->TmTN_fallback)) ? seed->TmTN_fallback : find_TmTN_veff(dydv, true);
+        sol.TmTN = sol.TmTN_fallback;
+        sol.fallback = true;
+        prof_tmp = deflagration_profile_veff(dydv, vm_of(sol.TmTN), wmwN_of(sol.TmTN), sol.TmTN, true, true, n);
+
+        if (!check_shock_convergence_fallback(prof_tmp.first, prof_tmp.second)) {
+            throw std::runtime_error("Shock convergence failed!");
+        }
+    }
+
+    return prof_tmp;
+}
+
+WallState FluidProfile::wall_state_from_shot_veff(const std::vector<double>& v_sol, const std::vector<state_type>& y_sol, double vm, double wmwN, double TmTN) const {
+    // v_sol, y_sol run from the wall (front) to the shock (back)
+    const auto xi_sh = y_sol.back()[0];
+    if (xi_sh <= vw_) throw std::runtime_error("solve_profile failed (xi_sh must be > vw)");
+
+    const auto vpUF = v_sol.front();
+    if (vpUF <= 0.0) throw std::runtime_error("solve_profile failed (vpUF < 0)!");
+
+    const auto wpwN = y_sol.front()[1];
+    if (wpwN <= 0.0) throw std::runtime_error("solve_profile failed (wpwN < 0)!");
+    if (wpwN <= 1.0) throw std::runtime_error("solve_profile failed (wp/wN must be > 1)!");
+    if (wpwN <= y_sol.back()[1]) throw std::runtime_error("solve_profile failed (wp/wN must be > w1/wN)!");
+
+    const auto TpTN = y_sol.front()[2];
+    if (TpTN <= 0.0) throw std::runtime_error("solve_profile failed (TpTN < 0)!");
+    if (TpTN <= 1.0) throw std::runtime_error("solve_profile failed (Tp/TN must be > 1)!");
+    if (TpTN <= y_sol.back()[2]) throw std::runtime_error("solve_profile failed (Tp/TN must be > T1/TN)!");
+
+    WallState ws;
+    ws.vp = std::abs(mu(vw_, std::abs(vpUF)));
+    ws.vm = std::abs(vm);
+    ws.TpTN = TpTN;
+    ws.TmTN = TmTN;
+    ws.wpwN = wpwN;
+    ws.wmwN = wmwN;
+    ws.xi_sh = xi_sh;
+    return ws;
+}
+
+std::vector<prof_type> FluidProfile::solve_profile_veff(int n, const WallSolution* seed) {
     if (!(mode_ == 0 || mode_ == 1 || mode_ == 2)) {
         throw std::runtime_error("Hydrodynamic mode must be: 0 (deflagration), 1 (hybrid) or 2 (detonation)");
     }
@@ -1503,24 +1802,14 @@ std::vector<prof_type> FluidProfile::solve_profile_veff(int n) {
         // hybrid and deflagration ICs the same for xi_w < xi < xi_sh
         // v(xi_sh) = v1UF, w(xi_sh) = w1wN, T(xi_sh) = T1TN
 
-        auto TmTN = find_TmTN_veff(dydv);
-        auto vm = (mode_ == 0) ? vw_ : std::sqrt(veff_params_->csq_b(TmTN)); // vm=vw (deflagration), vm=cm (hybrid)
-        auto wmwN = veff_params_->wb_val(TmTN) / veff_params_->wN();
-        auto prof_tmp = deflagration_profile_veff(dydv, vm, wmwN, TmTN, false, true, n);
-        
-        // check convergence of profile
-        const bool pass = check_shock_convergence(prof_tmp.first, prof_tmp.second);
-        if (!pass) { // fallback method
-            HG_LOG(Warn) << "Shock residual above tolerance. Using mu-nu fallback method for shock finding!";
-            TmTN = find_TmTN_veff(dydv, true);
-            vm = (mode_ == 0) ? vw_ : std::sqrt(veff_params_->csq_b(TmTN));
-            wmwN = veff_params_->wb_val(TmTN) / veff_params_->wN();
-            prof_tmp = deflagration_profile_veff(dydv, vm, wmwN, TmTN, true, true, n);
+        WallSolution sol;
+        const auto prof_tmp = shoot_wall_veff(dydv, static_cast<size_t>(n), seed, sol);
+        const auto TmTN = sol.TmTN;
+        const auto vm = (mode_ == 0) ? vw_ : std::sqrt(veff_params_->csq_b(TmTN)); // vm=vw (deflagration), vm=cm (hybrid)
+        const auto wmwN = veff_params_->wb_val(TmTN) / veff_params_->wN();
 
-            if (!check_shock_convergence_fallback(prof_tmp.first, prof_tmp.second)) {
-                throw std::runtime_error("Shock convergence failed!");
-            }
-        }
+        // validate the solution and store the fluid state either side of the wall
+        wall_state_ = wall_state_from_shot_veff(prof_tmp.first, prof_tmp.second, vm, wmwN, TmTN);
 
         v_sol_tmp = prof_tmp.first;
         y_sol_tmp = prof_tmp.second;
@@ -1539,29 +1828,9 @@ std::vector<prof_type> FluidProfile::solve_profile_veff(int n) {
         }
 
         xi0 = xi_sol_tmp.front(); // xi_sh
-        if (xi0 <= vw_) throw std::runtime_error("solve_profile failed (xi_sh must be > vw)");
-
         const auto vpUF = v_sol_tmp.back();
-        if (vpUF <= 0.0) throw std::runtime_error("solve_profile failed (vpUF < 0)!");
-
         const auto wpwN = w_sol_tmp.back();
-        if (wpwN <= 0.0) throw std::runtime_error("solve_profile failed (wpwN < 0)!");
-        if (wpwN <= 1.0) throw std::runtime_error("solve_profile failed (wp/wN must be > 1)!");
-        if (wpwN <= w_sol_tmp.front()) throw std::runtime_error("solve_profile failed (wp/wN must be > w1/wN)!");
-
         const auto TpTN = T_sol_tmp.back();
-        if (TpTN <= 0.0) throw std::runtime_error("solve_profile failed (TpTN < 0)!");
-        if (TpTN <= 1.0) throw std::runtime_error("solve_profile failed (Tp/TN must be > 1)!");
-        if (TpTN <= T_sol_tmp.front()) throw std::runtime_error("solve_profile failed (Tp/TN must be > T1/TN)!");
-
-        // store fluid state either side of the wall
-        wall_state_.vp = std::abs(mu(vw_, std::abs(vpUF)));
-        wall_state_.vm = std::abs(vm);
-        wall_state_.TpTN = TpTN;
-        wall_state_.TmTN = TmTN;
-        wall_state_.wpwN = wpwN;
-        wall_state_.wmwN = wmwN;
-        wall_state_.xi_sh = xi0;
 
         // update sound speed values
         cpsq_ = veff_params_->csq_s(TpTN);

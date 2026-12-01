@@ -23,13 +23,13 @@ int main(int argc, char* argv[]) {
     auto cmsq = PhaseTransition::dflt_PTParams::cmsq;
     auto nuc_type = PhaseTransition::dflt_PTParams::nuc_type;
 
-    const PhaseTransition::PTParams_Bag params(vw, alN, TN, beta, Rs, Rbar, nuc_type, un, cpsq, cmsq);
+    const PhaseTransition::PTParams_Bag params(alN, TN, beta, Rs, Rbar, nuc_type, un, cpsq, cmsq);
 
     // Momentum values
     const auto kRs_vals = logspace(-1.0, 3.0, 100);
 
     // Kinetic power spectrum
-    Spectrum::PowerSpec Ek = Spectrum::Ekin(kRs_vals, params);
+    Spectrum::PowerSpec Ek = Spectrum::Ekin(kRs_vals, Hydrodynamics::FluidProfile(params, vw));
     Spectrum::PowerSpec Eks = Spectrum::norm_spec(Ek); // Normalised spectrum
 
     Eks.write("kinetic_spectrum.csv");

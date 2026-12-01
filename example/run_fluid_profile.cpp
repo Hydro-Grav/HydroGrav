@@ -23,10 +23,10 @@ int main(int argc, char* argv[]) {
     auto cmsq = PhaseTransition::dflt_PTParams::cmsq;
     auto nuc_type = PhaseTransition::dflt_PTParams::nuc_type;
 
-    const PhaseTransition::PTParams_Bag params(vw, alN, TN, beta, Rs, Rbar, nuc_type, un, cpsq, cmsq);
+    const PhaseTransition::PTParams_Bag params(alN, TN, beta, Rs, Rbar, nuc_type, un, cpsq, cmsq);
     
     // Fluid profile
-    const Hydrodynamics::FluidProfile profile(params);
+    const Hydrodynamics::FluidProfile profile(params, vw);
 
     profile.write("fluid_profile.csv");
 

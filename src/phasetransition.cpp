@@ -69,15 +69,14 @@ const Universe& default_universe() {
 }
 
 /************************************ PTParams ************************************/
-PTParams::PTParams(double vw, double alN, double TN, double beta, double Rs, double Rbar, const std::string nuc_type, const Universe& un)
+PTParams::PTParams(double alN, double TN, double beta, double Rs, double Rbar, const std::string nuc_type, const Universe& un)
     : un_(un),
-      vw_(vw),
       alN_(alN),
       TN_(TN),
       wNeN_rat_(std::numeric_limits<double>::quiet_NaN()),
       beta_(beta),
-      Rs_(Rs),
-      Rbar_(Rbar),
+      Rs_(Rs == length_from_vw ? std::nullopt : std::optional<double>(Rs)),
+      Rbar_(Rbar == length_from_vw ? std::nullopt : std::optional<double>(Rbar)),
       tau_s_(1.0 / un.Hs()),
       nuc_type_(nuc_type) {
 
@@ -92,12 +91,12 @@ PTParams::PTParams(double vw, double alN, double TN, double beta, double Rs, dou
       tau_s_ = 1.0 / Hs_conformal;
       */
 
-      // check valid vw
-      if (vw_ < 0.0 ) {
-        HG_LOG(Warn) << "vw < 0. Taking |vw| as input instead.";
-        vw_ = std::abs(vw);
-      } else if (vw == 0.0 || vw >= 1.0) {
-        throw std::invalid_argument("Unphysical wall velocity passed into PTParams. Must have 0 < vw < 1.");
+      // check valid length scales (length_from_vw = estimate from the wall velocity later)
+      if (Rs_ && !(*Rs_ > 0.0)) {
+        throw std::invalid_argument("Unphysical mean bubble separation passed into PTParams. Must have Rs > 0 (or PTParams::length_from_vw).");
+      }
+      if (Rbar_ && !(*Rbar_ > 0.0)) {
+        throw std::invalid_argument("Unphysical mean bubble radius passed into PTParams. Must have Rbar > 0 (or PTParams::length_from_vw).");
       }
 
       // check valid alN
@@ -141,24 +140,10 @@ void PTParams::write_params(std::ostream& os) const {
      << std::left
      //  << std::setw(35) << "Equation of state:" << params.model_ << "\n"
      << std::setw(35) << "Nucleation type:" << nuc_type_ << "\n"
-     << std::setw(35) << "Wall velocity:" << "vw=" << vw_ << "\n"
      << std::setw(35) << "PT strength parameter:" << "alN=" << alN_ << "\n"
-     << std::setw(35) << "Transition rate parameter:" << "beta=" << beta_ << "\n"
-     << std::setw(35) << "Mean bubble separation:" << "Rs=" << Rs_ << "\n";
-}
-
-void PTParams::set_vw(double vw, bool rescale_lengths) {
-  if (!(vw > 0.0 && vw < 1.0)) {
-    throw std::invalid_argument("PTParams::set_vw: unphysical wall velocity. Must have 0 < vw < 1.");
-  }
-  vw_ = vw;
-
-  if (rescale_lengths) {
-    Rs_ = Rs_approx(vw_, beta_);
-    if (Rbar_ != -1.0) { // -1 is the 'not supplied' sentinel
-      Rbar_ = Rbar_approx(vw_, beta_);
-    }
-  }
+     << std::setw(35) << "Transition rate parameter:" << "beta=" << beta_ << "\n";
+  os << std::setw(35) << "Mean bubble separation:";
+  if (Rs_) os << "Rs=" << *Rs_ << "\n"; else os << "Rs=Rs_approx(vw, beta)\n";
 }
 
 // Private:
@@ -167,13 +152,21 @@ bool PTParams::is_valid_model(const std::string& model, const std::vector<std::s
 }
 
 /********************************** PTParams_Bag **********************************/
-PTParams_Bag::PTParams_Bag(double vw, double alN, double TN, double beta, double Rs, double Rbar, const std::string nuc_type, const Universe& un) // Bag model
-    : PTParams_Bag(vw, alN, TN, beta, Rs, Rbar, nuc_type, un, 1.0 / 3.0, 1.0 / 3.0) {}
+PTParams_Bag::PTParams_Bag(double alN, double TN, double beta, double Rs, double Rbar, const std::string nuc_type, const Universe& un) // Bag model
+    : PTParams_Bag(alN, TN, beta, Rs, Rbar, nuc_type, un, 1.0 / 3.0, 1.0 / 3.0) {}
 
-PTParams_Bag::PTParams_Bag(double vw, double alN, double TN, double beta, double Rs, double Rbar, const std::string nuc_type, const Universe& un, double cpsq, double cmsq) // full ctor
-    : PTParams(vw, alN, TN, beta, Rs, Rbar, nuc_type, un),
+PTParams_Bag::PTParams_Bag(double alN, double TN, double beta, double Rs, double Rbar, const std::string nuc_type, const Universe& un, double cpsq, double cmsq) // mu-nu model
+    : PTParams_Bag(alN, TN, beta, Rs, Rbar, nuc_type, un, cpsq, cmsq, 1.0) {}
+
+PTParams_Bag::PTParams_Bag(double alN, double TN, double beta, double Rs, double Rbar, const std::string nuc_type, const Universe& un, double cpsq, double cmsq, double psiN) // full ctor
+    : PTParams(alN, TN, beta, Rs, Rbar, nuc_type, un),
       cpsq_(cpsq),
-      cmsq_(cmsq) {
+      cmsq_(cmsq),
+      psiN_(psiN) {
+
+      if (!(psiN_ > 0.0 && psiN_ <= 1.0)) {
+        throw std::invalid_argument("Unphysical enthalpy ratio passed into PTParams_Bag. Must have 0 < psiN <= 1.");
+      }
 
       HG_LOG(Info) << "Storing phase transition parameters. Note that alN definition differs between bag and mu-nu models!";
 
@@ -194,6 +187,7 @@ void PTParams_Bag::write_params(std::ostream& os) const {
   PTParams::write_params(os);
   os << std::setw(35) << "Speed of sound (symmetric phase):" << "cpsq=" << cpsq_ << "\n"
      << std::setw(35) << "Speed of sound (broken phase):" << "cmsq=" << cmsq_ << "\n"
+     << std::setw(35) << "Enthalpy ratio wb/ws at TN:" << "psiN=" << psiN_ << "\n"
      << "*************************************************\n";
 }
 
@@ -313,22 +307,22 @@ void EquationOfState::write(const std::string& filename) const {
 // NOTE: PTParams_Veff only uses alN to check if hydrodynamic mode agrees with Bag model!
 
 // New primary constructor
-PTParams_Veff::PTParams_Veff(double vw, double alN, double TN, const EquationOfState& eos_data)
-    : PTParams_Veff(vw, alN, TN, dflt_PTParams::beta, dflt_PTParams::Rs, dflt_PTParams::Rbar, dflt_PTParams::nuc_type, default_universe(), eos_data) {}
+PTParams_Veff::PTParams_Veff(double alN, double TN, const EquationOfState& eos_data)
+    : PTParams_Veff(alN, TN, dflt_PTParams::beta, length_from_vw, length_from_vw, dflt_PTParams::nuc_type, default_universe(), eos_data) {}
 
-PTParams_Veff::PTParams_Veff(double vw, double alN, double TN, double beta, double Rs, double Rbar, const std::string nuc_type, const Universe& un, const EquationOfState& eos_data)
-    : PTParams(vw, alN, TN, beta, Rs, Rbar, nuc_type, un) {
+PTParams_Veff::PTParams_Veff(double alN, double TN, double beta, double Rs, double Rbar, const std::string nuc_type, const Universe& un, const EquationOfState& eos_data)
+    : PTParams(alN, TN, beta, Rs, Rbar, nuc_type, un) {
     
     HG_LOG(Info) << "Storing phase transition parameters. Note that PTParams_Veff must be given alN defined for mu-nu model to identify if hydrodynamic mode differs to simplified EoS!!";
     initialize_from_eos_data(eos_data);
 }
 
 // Backward compatibility constructors
-PTParams_Veff::PTParams_Veff(double vw, double alN, double TN, const std::string& veff_eos_filename)
-    : PTParams_Veff(vw, alN, TN, EquationOfState::from_file(veff_eos_filename)) {}
+PTParams_Veff::PTParams_Veff(double alN, double TN, const std::string& veff_eos_filename)
+    : PTParams_Veff(alN, TN, EquationOfState::from_file(veff_eos_filename)) {}
 
-PTParams_Veff::PTParams_Veff(double vw, double alN, double TN, double beta, double Rs, double Rbar, const std::string nuc_type, const Universe& un, const std::string& veff_eos_filename)
-    : PTParams_Veff(vw, alN, TN, beta, Rs, Rbar, nuc_type, un, EquationOfState::from_file(veff_eos_filename)) {}
+PTParams_Veff::PTParams_Veff(double alN, double TN, double beta, double Rs, double Rbar, const std::string nuc_type, const Universe& un, const std::string& veff_eos_filename)
+    : PTParams_Veff(alN, TN, beta, Rs, Rbar, nuc_type, un, EquationOfState::from_file(veff_eos_filename)) {}
 
 // Private initialization method
 void PTParams_Veff::initialize_from_eos_data(const EquationOfState& eos_data) {
@@ -636,12 +630,6 @@ double PTParams_Veff::entropy_consistency(double TTN, bool broken) const {
   alglib::spline1ddiff(p_interp, TTN, p, dpdx, d2p);
 
   return w / (TTN * dpdx) - 1.0;
-}
-
-std::unique_ptr<PTParams_Veff> PTParams_Veff::with_vw(double vw, bool rescale_lengths) const {
-  auto copy = std::make_unique<PTParams_Veff>(*this);
-  copy->set_vw(vw, rescale_lengths);
-  return copy;
 }
 
 void PTParams_Veff::write_params(std::ostream& os) const {

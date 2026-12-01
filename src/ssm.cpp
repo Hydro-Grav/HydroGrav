@@ -91,7 +91,7 @@ fluid_profile_integrals(const std::vector<double>& chi_vals, const FluidProfile&
 
     const double xi_min = prof.xi_min();
     const double xi_max = prof.xi_max();
-    const double vw = prof.params()->vw();
+    const double vw = prof.vw();
     const auto mode = prof.mode();
 
     const double lambda_min = prof.la_vals().front();
@@ -295,7 +295,7 @@ PowerSpec::PowerSpec(const std::vector<double>& K_vals, std::vector<double>& P_v
 
         // store frequency values
         for (const auto& K : K_vals_) {
-            const auto HsRs = params_->un().Hs() * params_->Rs();
+            const auto HsRs = params_->un().Hs() * params_->Rs(profile_.vw());
             const auto freq_val = (2.6e-5) * (K / 10.0) * (1.0 / HsRs) * (params_->un().Ts() / 100.0) * std::pow(params_->un().gs() / 100.0, 1.0 / 6.0);
             freq_vals_.push_back(freq_val);
         }
@@ -336,14 +336,14 @@ void PowerSpec::write(const std::string& filename, const bool write_header) cons
         file << "#\n";
 
         file << "# Phase Transition Parameters:\n";
-        file << "# vw = " << params_->vw() << "\n";
+        file << "# vw = " << profile_.vw() << "\n";
         file << "# alpha_N = " << params_->alN() << "\n";
         file << "# TN = " << params_->TN() << "\n";
         file << "# beta = " << params_->beta() << "\n";
         file << "# betaHs = " << params_->betaHs() << "\n";
-        file << "# Rs = " << params_->Rs() << "\n";
+        file << "# Rs = " << params_->Rs(profile_.vw()) << "\n";
         file << "# nuc_type = " << params_->nuc_type() << "\n";
-        file << "# dtau/Rs (sound wave duration) = " << dtau() / params_->Rs() << "\n";
+        file << "# dtau/Rs (sound wave duration) = " << dtau() / params_->Rs(profile_.vw()) << "\n";
         file << "# f_peak = " << peak_vals().first << "\n";
         file << "#\n";
 
@@ -372,7 +372,7 @@ void PowerSpec::write(const std::string& filename, const bool write_header) cons
 void PowerSpec::plot(const std::string& filename) const {
     plt::figure_size(800, 600);
     plt::loglog(K(), P(), "k-");
-    plt::suptitle("vw = " + to_string_with_precision(params_->vw()) + ", alN = " + to_string_with_precision(params_->alN()));
+    plt::suptitle("vw = " + to_string_with_precision(profile_.vw()) + ", alN = " + to_string_with_precision(params_->alN()));
     plt::xlabel("K=kRs");
     plt::ylabel("Omega_GW(K)");
     plt::xlim(K().front(), K().back());
@@ -576,9 +576,9 @@ void resonance_panels(double lo, double hi, double centre, double hw, std::vecto
 // Takes a sample X~LogNormal(0,1) and calculates the different timescales in the SSM to rescale the distribution
 double sample_sw_timescale(double sample, const Hydrodynamics::FluidProfile& profile) {
     // calculate the different sound wave timescales in the SSM
-    const auto dtau_from_Rs = get_nl_timescale(profile.params()->Rs(), profile); // Ls = mean bubble separation
-    const auto dtau_from_Rbar = get_nl_timescale(profile.params()->Rbar(), profile); // Ls = mean bubble radius
-    const auto dtau_from_Rsound = get_nl_timescale(profile.params()->Rsound(), profile); // Ls = mean sound shell radius
+    const auto dtau_from_Rs = get_nl_timescale(profile.params()->Rs(profile.vw()), profile); // Ls = mean bubble separation
+    const auto dtau_from_Rbar = get_nl_timescale(profile.params()->Rbar(profile.vw()), profile); // Ls = mean bubble radius
+    const auto dtau_from_Rsound = get_nl_timescale(profile.params()->Rsound(profile.vw()), profile); // Ls = mean sound shell radius
 
     std::vector<double> dtau_list = {dtau_from_Rs, dtau_from_Rbar, dtau_from_Rsound};
 
@@ -586,7 +586,7 @@ double sample_sw_timescale(double sample, const Hydrodynamics::FluidProfile& pro
     const auto [mu, sd] = get_mean_sd(dtau_list);
 
     // const auto dtau_sampled = sd * sample + mu;
-    // std::clog << "sampled dtau/Rs=" << dtau_sampled / profile.params()->Rs() << "\n";
+    // std::clog << "sampled dtau/Rs=" << dtau_sampled / profile.params()->Rs(profile.vw()) << "\n";
 
     // rescale X~LogNormal(0,1) sample to get dtau from Y~LogNormal(mu,sd)
     // Y = aX+b
@@ -594,7 +594,7 @@ double sample_sw_timescale(double sample, const Hydrodynamics::FluidProfile& pro
 }
 
 PowerSpec sample_GWSpec(const std::vector<double>& kRs_vals, const PhaseTransition::PTParams& params, double sample) {
-    const Hydrodynamics::FluidProfile profile(params, config::fp_steps);
+    const Hydrodynamics::FluidProfile profile(params, Hydrodynamics::LTEOptions{}, static_cast<size_t>(config::fp_steps)); // no vw given: solve for it in LTE
     const auto dtau = sample_sw_timescale(sample, profile);
 
     return GWSpec(kRs_vals, profile, dtau);
@@ -602,11 +602,11 @@ PowerSpec sample_GWSpec(const std::vector<double>& kRs_vals, const PhaseTransiti
 
 // Legacy calls to GWSpec
 PowerSpec GWSpec(const std::vector<double>& kRs_vals, const PhaseTransition::PTParams& params, double dtau) {
-    const Hydrodynamics::FluidProfile profile(params, config::fp_steps);
+    const Hydrodynamics::FluidProfile profile(params, Hydrodynamics::LTEOptions{}, static_cast<size_t>(config::fp_steps)); // no vw given: solve for it in LTE
 
     if (dtau == 0) {
         std::cout << "dtau not passed into GWSpec. Calculating sound wave duration using non-linear timescale!\n";
-        dtau = get_nl_timescale(params.Rs(), profile);
+        dtau = get_nl_timescale(params.Rs(profile.vw()), profile);
     } 
 
     return GWSpec(kRs_vals, profile, dtau);
@@ -634,11 +634,11 @@ PowerSpec GWSpec(const std::vector<double>& kRs_vals, const Hydrodynamics::Fluid
 
     if (dtau == 0) {
         HG_LOG(Info) << "dtau not passed into GWSpec. Calculating sound wave duration using non-linear timescale!";
-        dtau = get_nl_timescale(params->Rs(), profile, apsq);
+        dtau = get_nl_timescale(params->Rs(profile.vw()), profile, apsq);
     }
 
     const auto cs = std::sqrt(params->cpsq());
-    const auto Rs_inv = 1.0 / params->Rs();
+    const auto Rs_inv = 1.0 / params->Rs(profile.vw());
 
     const auto tau_s = params->tau_s();
     const auto tau_fin = tau_s + dtau;
@@ -814,7 +814,7 @@ PowerSpec Ekin(const std::vector<double>& kRs_vals, const Hydrodynamics::FluidPr
 PowerSpec Ekin(const std::vector<double>& kRs_vals, const Hydrodynamics::FluidProfile& prof,
                const Hydrodynamics::ApsqSpline& apsq) {
     const auto beta = prof.params()->beta();
-    const auto Rs = prof.params()->Rs();
+    const auto Rs = prof.params()->Rs(prof.vw());
     const auto nuc_type = prof.params()->nuc_type();
 
     // access custom lifetime distribution from prof.params.get_lifetime_distribution() if it
@@ -903,7 +903,7 @@ double get_nl_timescale(const double Ls, const Hydrodynamics::FluidProfile& prof
 double get_nl_timescale(const double Ls, const Hydrodynamics::FluidProfile& prof, const Hydrodynamics::ApsqSpline& apsq) {
     // tau_nl ~ Rs / sqrt(Omega_K)
     // Omega_K = avg kinetic energy of sound waves
-    const auto Rs = prof.params()->Rs();
+    const auto Rs = prof.params()->Rs(prof.vw());
     const auto kRs_vals = logspace(log10(config::kRs_minimum), log10(config::kRs_maximum), config::n_kRs);
 
     const auto Ek = Ekin(kRs_vals, prof, apsq);
@@ -915,7 +915,7 @@ double get_nl_timescale(const double Ls, const Hydrodynamics::FluidProfile& prof
 
 // Uses mean bubble separation by default
 double get_nl_timescale(const Hydrodynamics::FluidProfile& prof) {
-    return get_nl_timescale(prof.params()->Rs(), prof);
+    return get_nl_timescale(prof.params()->Rs(prof.vw()), prof);
 }
 
 // autocorrelation time in fluid
@@ -952,7 +952,7 @@ double gw_prefac(const std::vector<double>& kRs_vals, const Hydrodynamics::Fluid
 
     const auto Ek = Ekin(kRs_vals, profile, apsq);
 
-    return gw_prefac(Ek.peak_vals().second, params->Rs(), params->wNeN_rat(), un.T0(), un.Ts(), un.H0(), un.Hs(), un.g0(), un.gs());
+    return gw_prefac(Ek.peak_vals().second, params->Rs(profile.vw()), params->wNeN_rat(), un.T0(), un.Ts(), un.H0(), un.Hs(), un.g0(), un.gs());
 }
 
 #ifdef ENABLE_MATPLOTLIB

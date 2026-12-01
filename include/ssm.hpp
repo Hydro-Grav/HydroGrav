@@ -193,7 +193,9 @@ double dlt_SSM(double k, double p, double pt, const double cs,
 /**
  * @brief Calculates kinetic (velocity) power spectrum.
  *
- * Overloaded versions accept either a @c FluidProfile or a @c PTParams object
+ * Overloaded versions accept either a @c FluidProfile or a @c PTParams object.
+ * The @c PTParams overloads carry no wall velocity, so they build the profile
+ * with @c FluidProfile(params), which solves for vw in local thermal equilibrium.
  */
 PowerSpec Ekin(const std::vector<double>& k_vec, const Hydrodynamics::FluidProfile& prof);
 PowerSpec Ekin(const std::vector<double>& k_vec, const PhaseTransition::PTParams& params);
@@ -210,6 +212,7 @@ PowerSpec norm_spec(const PowerSpec& spec);
  * @brief Normalised kinetic spectrum.
  * 
  * Overloaded versions accept either a @c FluidProfile or a @c PTParams object
+ * (the latter solves for vw in LTE, as for Ekin()).
  */
 PowerSpec zetaKin(const std::vector<double>& kRs_vals, const Hydrodynamics::FluidProfile& prof);
 PowerSpec zetaKin(const std::vector<double>& kRs_vals, const PhaseTransition::PTParams& params);
@@ -220,12 +223,27 @@ PowerSpec zetaKin(const std::vector<double>& kRs_vals, const Hydrodynamics::Flui
 /**
  * @brief Computes & samples the relevant timescales in the SSM to compute the GW spectrum
  * 
+ * The wall velocity is solved for in LTE (see @c FluidProfile(params)); for a
+ * given vw, build @c FluidProfile(params, vw) and use sample_sw_timescale().
+ *
  * @param sample    Sampled value X~LogNormal(0,1).
  */
 PowerSpec sample_GWSpec(const std::vector<double>& kRs_vals, const PhaseTransition::PTParams& params, double sample);
 
 /**
+ * @brief Sound-wave duration sampled from the spread of the SSM timescales.
+ *
+ * Rescales a sample X~LogNormal(0,1) using the non-linear timescales built from
+ * \f$R_*\f$, \f$\bar R\f$ and the sound-shell radius (resolved with @c profile.vw()).
+ */
+double sample_sw_timescale(double sample, const Hydrodynamics::FluidProfile& profile);
+
+/**
  * @brief Calculates gravitational wave spectrum.
+ *
+ * The @c PTParams overload solves for the wall velocity in LTE (see
+ * @c FluidProfile(params)); for a given vw pass @c FluidProfile(params, vw).
+ * Length scales are resolved with the profile's vw, e.g. @c params.Rs(profile.vw()).
  */
 PowerSpec GWSpec(const std::vector<double>& kRs_vals, const PhaseTransition::PTParams& params, double dtau=0.0); // Legacy calls to GWSpec
 PowerSpec GWSpec(const std::vector<double>& kRs_vals, const Hydrodynamics::FluidProfile& profile, double dtau);

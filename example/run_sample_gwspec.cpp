@@ -25,7 +25,8 @@ int main(int argc, char* argv[]) {
     auto nuc_type = PhaseTransition::dflt_PTParams::nuc_type;
 
     // new PTParams ctor takes in Rbar!
-    const PhaseTransition::PTParams_Bag params(vw, alN, TN, beta, Rs, Rbar, nuc_type, un, cpsq, cmsq);
+    const PhaseTransition::PTParams_Bag params(alN, TN, beta, Rs, Rbar, nuc_type, un, cpsq, cmsq);
+    const Hydrodynamics::FluidProfile profile(params, vw);
 
     // Momentum values
     const auto kRs_vals = logspace(-3.0, 3.0, 100);
@@ -36,8 +37,8 @@ int main(int argc, char* argv[]) {
     std::lognormal_distribution<> d(0.0, 1.0);
 
     // GW power spectrum
-    Spectrum::PowerSpec OmegaGW = Spectrum::sample_GWSpec(kRs_vals, params, d(gen));
-    std::cout << "dtau/Rs=" << OmegaGW.dtau() / OmegaGW.params()->Rs() << "\n";
+    Spectrum::PowerSpec OmegaGW = Spectrum::GWSpec(kRs_vals, profile, Spectrum::sample_sw_timescale(d(gen), profile));
+    std::cout << "dtau/Rs=" << OmegaGW.dtau() / params.Rs(profile.vw()) << "\n";
 
     auto snr_list = get_SNR(OmegaGW.freq(), OmegaGW.P());
     for (const auto& snr_result : snr_list) {

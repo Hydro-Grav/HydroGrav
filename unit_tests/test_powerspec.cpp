@@ -8,7 +8,7 @@
 // Shared fixture
 static Hydrodynamics::FluidProfile make_profile() {
     static PhaseTransition::PTParams_Bag params(
-            0.9, 0.1,
+            0.1,
             PhaseTransition::dflt_PTParams::TN,
             PhaseTransition::dflt_PTParams::beta,
             PhaseTransition::dflt_PTParams::Rs,
@@ -16,7 +16,7 @@ static Hydrodynamics::FluidProfile make_profile() {
             PhaseTransition::dflt_PTParams::nuc_type,
             PhaseTransition::default_universe()
             );
-    return Hydrodynamics::FluidProfile(params);
+    return Hydrodynamics::FluidProfile(params, 0.9);
 }
 
 // ============================================================
@@ -340,11 +340,11 @@ TEST_CASE("GWSpec regression", "[gwspec]") {
     // the overall amplitude.
     using D = PhaseTransition::dflt_PTParams;
     const PhaseTransition::Universe un;
-    const PhaseTransition::PTParams_Bag params(D::vw, D::alN_bag, D::TN, D::beta, D::Rs, 
+    const PhaseTransition::PTParams_Bag params(D::alN_bag, D::TN, D::beta, D::Rs, 
                                                D::Rbar, D::nuc_type, un, D::cpsq, D::cmsq);
 
     const auto kRs_vals = logspace(-3.0, 3.0, 100);
-    const auto gw = Spectrum::GWSpec(kRs_vals, params, 10.0 * D::Rs);
+    const auto gw = Spectrum::GWSpec(kRs_vals, Hydrodynamics::FluidProfile(params, D::vw), 10.0 * D::Rs);
 
     REQUIRE(gw.P().size() == kRs_vals.size());
     REQUIRE(gw.dtau() == Approx(10.0 * D::Rs).epsilon(1e-12));

@@ -62,17 +62,17 @@ class benchmark_point {
 
         std::unique_ptr<PhaseTransition::PTParams> get_PTParams_Bag() const {
             const PhaseTransition::Universe un(Ts_, gs_, Hs_);
-            return std::make_unique<PhaseTransition::PTParams_Bag>(vw_, alN_bag_, Ts_, beta_, Rs_, Rbar_, nuc_type_, un);
+            return std::make_unique<PhaseTransition::PTParams_Bag>(alN_bag_, Ts_, beta_, Rs_, Rbar_, nuc_type_, un);
         }
 
         std::unique_ptr<PhaseTransition::PTParams> get_PTParams_munu() const {
             const PhaseTransition::Universe un(Ts_, gs_, Hs_);
-            return std::make_unique<PhaseTransition::PTParams_Bag>(vw_, alN_munu_, Ts_, beta_, Rs_, Rbar_, nuc_type_, un, cpsq_, cmsq_);
+            return std::make_unique<PhaseTransition::PTParams_Bag>(alN_munu_, Ts_, beta_, Rs_, Rbar_, nuc_type_, un, cpsq_, cmsq_);
         }
 
         std::unique_ptr<PhaseTransition::PTParams> get_PTParams_Veff() const {
             const PhaseTransition::Universe un(Ts_, gs_, Hs_);
-            return std::make_unique<PhaseTransition::PTParams_Veff>(vw_, alN_munu_, Ts_, beta_, Rs_, Rbar_, nuc_type_, un, dir_ + "eos.csv");
+            return std::make_unique<PhaseTransition::PTParams_Veff>(alN_munu_, Ts_, beta_, Rs_, Rbar_, nuc_type_, un, dir_ + "eos.csv");
         }
 
     private:
@@ -160,19 +160,25 @@ int main() {
     const PhaseTransition::Universe un(Ts, gs, Hs);
     const auto kRs_vals = logspace(-3.0, 3.0, 100);
 
-    const PhaseTransition::PTParams_Bag params_bag(vw, alN_bag, TN, beta, Rs, Rbar, nuc_type, un, 1.0 / 3.0, 1.0 / 3.0);
-    const auto OmegaGW_bag = Spectrum::GWSpec(kRs_vals, params_bag);
+    // GW spectrum for the benchmark wall velocity, with the sound-wave duration from the non-linear timescale
+    auto gw_spectrum = [&kRs_vals, vw](const PhaseTransition::PTParams& params) {
+        const Hydrodynamics::FluidProfile profile(params, vw);
+        return Spectrum::GWSpec(kRs_vals, profile, Spectrum::get_nl_timescale(params.Rs(vw), profile));
+    };
+
+    const PhaseTransition::PTParams_Bag params_bag(alN_bag, TN, beta, Rs, Rbar, nuc_type, un, 1.0 / 3.0, 1.0 / 3.0);
+    const auto OmegaGW_bag = gw_spectrum(params_bag);
     OmegaGW_bag.write("gw_bag_" + OmegaGW_bag.profile().mode_str() + ".csv");
     OmegaGW_bag.profile().write("profile_bag_" + OmegaGW_bag.profile().mode_str() + ".csv");
 
 
-    const PhaseTransition::PTParams_Bag params_munu(vw, alN_munu, TN, beta, Rs, Rbar, nuc_type, un, cpsq, cmsq);
-    const auto OmegaGW_munu = Spectrum::GWSpec(kRs_vals, params_munu);
+    const PhaseTransition::PTParams_Bag params_munu(alN_munu, TN, beta, Rs, Rbar, nuc_type, un, cpsq, cmsq);
+    const auto OmegaGW_munu = gw_spectrum(params_munu);
     OmegaGW_munu.write("gw_munu_" + OmegaGW_munu.profile().mode_str() + ".csv");
     OmegaGW_munu.profile().write("profile_munu_" + OmegaGW_munu.profile().mode_str() + ".csv");
 
-    const PhaseTransition::PTParams_Veff params_veff(vw, alN_munu, TN, beta, Rs, Rbar, nuc_type, un, veff_file);
-    const auto OmegaGW_veff = Spectrum::GWSpec(kRs_vals, params_veff);
+    const PhaseTransition::PTParams_Veff params_veff(alN_munu, TN, beta, Rs, Rbar, nuc_type, un, veff_file);
+    const auto OmegaGW_veff = gw_spectrum(params_veff);
     OmegaGW_veff.write("gw_veff_" + OmegaGW_veff.profile().mode_str() + ".csv");
     OmegaGW_veff.profile().write("profile_veff_" + OmegaGW_veff.profile().mode_str() + ".csv");
 

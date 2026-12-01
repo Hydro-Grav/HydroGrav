@@ -31,14 +31,16 @@ int main(int argc, char* argv[]) {
     PhaseTransition::LifetimeDistribution ld_dist(Ttilde_values, nu_values);
 
     PhaseTransition::Universe un(42.9425, 107.75, 3.11917e-15);
-    PhaseTransition::PTParams_Bag params(0.81184, 0.414202, 51.8903, 4.06877e-14, 3.70789e+13, Rbar, nuc_type, un);
+    PhaseTransition::PTParams_Bag params(0.414202, 51.8903, 4.06877e-14, 3.70789e+13, Rbar, nuc_type, un);
+    const Hydrodynamics::FluidProfile profile(params, 0.81184);
     // params.set_lifetime_distribution(ld_dist);
     if(argc == 5) {
         params.print();
     }
 
     const auto kRs_vals = logspace(-3.0, 3.0, 100);
-    Spectrum::PowerSpec OmegaGW = Spectrum::GWSpec(kRs_vals, params);
+    const auto dtau = Spectrum::get_nl_timescale(params.Rs(profile.vw()), profile); // sound-wave duration from the non-linear timescale
+    Spectrum::PowerSpec OmegaGW = Spectrum::GWSpec(kRs_vals, profile, dtau);
 
     OmegaGW.write("gw_spectrum.csv");
 

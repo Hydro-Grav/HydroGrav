@@ -207,13 +207,14 @@ namespace config {
     /** @} */
 
     /**
-     * @name LTE wall-velocity solver (Hydrodynamics::LTEWallSolver)
+     * @name LTE wall-velocity solve (Hydrodynamics::FluidProfile without a given vw)
      *
      * In local thermal equilibrium the wall velocity is fixed by entropy
      * conservation across the wall, \f$\gamma_+ T_+ = \gamma_- T_-\f$
-     * (Ai, Laurent & van de Vis, arXiv:2303.10171). The solver scans the
-     * residual of that condition over \f$v_w \in [v_{\rm min}, v_J - \delta]\f$
-     * and refines sign changes with Brent's method.
+     * (Ai, Laurent & van de Vis, arXiv:2303.10171). @c FluidProfile(params)
+     * scans the residual of that condition over
+     * \f$v_w \in [v_{\rm min}, v_J - \delta]\f$ and refines sign changes with
+     * Brent's method. These are the defaults of Hydrodynamics::LTEOptions.
      * @{
      */
     /// Smallest wall velocity included in the scan.
@@ -223,9 +224,10 @@ namespace config {
     /// Number of wall velocities sampled in the scan.
     constexpr int lte_scan_points = 8; // default = 8
     /// Absolute tolerance on the wall velocity returned by the root finder. Finer values buy nothing:
-    /// the residual is only resolved to ~1e-5 by the inner shooting in FluidProfile.
+    /// for the Veff EoS the residual is only resolved to ~1e-5 by the inner shooting in FluidProfile.
     constexpr double lte_root_tol = 1e-5; // default = 1e-5
-    /// Profile integration steps used for each trial wall velocity.
+    /// Integration steps of the wall-to-shock shooting at each trial wall velocity
+    /// (the final profile uses the n passed to the constructor).
     constexpr int lte_profile_steps = 1000; // default = 1000
     /// Maximum allowed |w/(T dp/dT) - 1| before the EoS is flagged as thermodynamically inconsistent.
     constexpr double lte_entropy_consistency_tol = 1e-2; // default = 1e-2

@@ -15,12 +15,15 @@
 #include <string>
 #include <variant>
 #include <limits>
+#include <map>
+#include <optional>
 
 #include "ap.h"
 #include "interpolation.h"
 
 #include "maths.hpp"
 #include "phasetransition.hpp"
+#include "wallvelocity.hpp"
 
 /**
  * @namespace Hydrodynamics
@@ -96,35 +99,20 @@ state_type dydv_vec(double v, const state_type& y, double vw, double cmsq, doubl
  * and writes the result to @p filename in CSV format.
  *
  * @param params   Phase transition parameters.
+ * @param vw       Wall velocity.
  * @param xi_pts   Number of grid points in the \f$\xi\f$ direction.
  * @param y_pts    Number of grid points in the \f$v\f$ direction.
  * @param filename Output filename.
  */
-void generate_streamplot_data(const PhaseTransition::PTParams& params, int xi_pts, int y_pts, const std::string& filename);
+void generate_streamplot_data(const PhaseTransition::PTParams& params, double vw, int xi_pts, int y_pts, const std::string& filename);
 
 /**
  * @brief Write velocity streamplot data to file using default grid dimensions.
  *
  * @param params Phase transition parameters.
+ * @param vw     Wall velocity.
  */
-void generate_streamplot_data(const PhaseTransition::PTParams& params);
-
-/**
- * @brief Fluid state immediately either side of the bubble wall.
- *
- * Velocities are in the wall frame and given as magnitudes; temperatures and
- * enthalpies are normalised to their values at nucleation.
- * Only filled for the Veff equation of state (all NaN for bag/mu-nu).
- */
-struct WallState {
-    double vp    = std::numeric_limits<double>::quiet_NaN(); ///< \f$|v_+|\f$, fluid speed in front of the wall (symmetric phase).
-    double vm    = std::numeric_limits<double>::quiet_NaN(); ///< \f$|v_-|\f$, fluid speed behind the wall (broken phase).
-    double TpTN  = std::numeric_limits<double>::quiet_NaN(); ///< \f$T_+/T_N\f$.
-    double TmTN  = std::numeric_limits<double>::quiet_NaN(); ///< \f$T_-/T_N\f$.
-    double wpwN  = std::numeric_limits<double>::quiet_NaN(); ///< \f$w_+/w_N\f$.
-    double wmwN  = std::numeric_limits<double>::quiet_NaN(); ///< \f$w_-/w_N\f$.
-    double xi_sh = std::numeric_limits<double>::quiet_NaN(); ///< Shock position (NaN for detonations).
-};
+void generate_streamplot_data(const PhaseTransition::PTParams& params, double vw);
 
 /**
  * @brief Energy-momentum junction conditions across the wall for a generic (Veff) EoS.
@@ -159,7 +147,13 @@ std::array<double, 2> veff_matching_eqs_wall(const PhaseTransition::PTParams_Vef
  */
 double jouguet_velocity_veff(const PhaseTransition::PTParams_Veff& params);
 
-class LTEWallSolver; // defined in wallvelocity.hpp
+/**
+ * @brief Jouguet velocity for either equation of state.
+ *
+ * Veff: jouguet_velocity_veff(). Bag/mu-nu: \f$v_J = v_+(|v_-| = c_b, \alpha_N)\f$
+ * from the mu-nu matching conditions.
+ */
+double jouguet_velocity(const PhaseTransition::PTParams& params);
 
 /**
  * @class FluidProfile
@@ -173,16 +167,46 @@ class LTEWallSolver; // defined in wallvelocity.hpp
 class FluidProfile {
   public:
     /**
-     * @brief Construct a fluid profile by solving the hydrodynamic ODEs.
+     * @brief Construct a fluid profile for a given wall velocity by solving the hydrodynamic ODEs.
+     *
+     * Use this when the wall velocity is known, e.g. from a solver that goes
+     * beyond local thermal equilibrium.
      *
      * @param params  Phase transition parameters (bag or Veff EoS).
+     * @param vw      Wall velocity, 0 < vw < 1.
      * @param n       Number of integration steps (default: 5000).
      * @param dev_log Enable verbose developer logging (default: false).
      */
-    FluidProfile(const PhaseTransition::PTParams& params, const size_t n=5000, const bool dev_log=false);
+    FluidProfile(const PhaseTransition::PTParams& params, double vw, size_t n=5000, bool dev_log=false);
+
+    /**
+     * @brief Construct a fluid profile, solving for the wall velocity in local thermal equilibrium.
+     *
+     * No wall velocity is given, so it is determined as part of the matching:
+     * on top of the energy-momentum and shock conditions, the LTE condition
+     * \f$\gamma_+T_+ = \gamma_-T_-\f$ is imposed at the wall (see wallvelocity.hpp).
+     * Uses the default LTEOptions and n = 5000 steps.
+     *
+     * @throws LTEError if there is no steady state below the Jouguet velocity
+     *         (runaway or no expansion); the error carries the scanned residual.
+     */
+    explicit FluidProfile(const PhaseTransition::PTParams& params);
+
+    /**
+     * @brief As FluidProfile(params), with explicit LTE solver options.
+     *
+     * @param params  Phase transition parameters (bag/mu-nu or Veff EoS).
+     * @param opts    Options of the LTE wall-velocity solve.
+     * @param n       Number of integration steps of the final profile (default: 5000).
+     * @param dev_log Enable verbose developer logging (default: false).
+     */
+    FluidProfile(const PhaseTransition::PTParams& params, const LTEOptions& opts, size_t n=5000, bool dev_log=false);
 
     /// Pointer to the phase transition parameters used to construct this profile.
     const PhaseTransition::PTParams* params() const { return params_; }; // PT parameters
+
+    /// Wall velocity of this profile (given, or solved for in LTE).
+    double vw() const { return vw_; }
 
     // unused?
     std::string eos() const { return eos_; }; // Equation of state (bag or veff)
@@ -228,9 +252,19 @@ class FluidProfile {
     bool shock_flag() const { return shock_flag_; }
 
     /**
-     * @brief Fluid state either side of the wall for the solved profile (Veff EoS only).
+     * @brief Fluid state either side of the wall for the solved profile (deflagrations/hybrids).
+     *
+     * For the bag/mu-nu EoS the temperatures are those of the template model,
+     * which uses PTParams::psiN().
      */
     const WallState& wall_state() const { return wall_state_; }
+
+    /**
+     * @brief Details of the LTE wall-velocity solve (status, Jouguet velocity, scanned residual).
+     *
+     * @return nullptr if the profile was built for a given wall velocity.
+     */
+    const LTEResult* lte_result() const { return lte_ ? &*lte_ : nullptr; }
     
     #ifdef ENABLE_MATPLOTLIB
     void plot(const std::string& filename = "fp.png", double xi_min = 0.0, double xi_max = 1.0) const; // Plots bubble profiles
@@ -239,14 +273,61 @@ class FluidProfile {
   private:
     friend class LTEWallSolver;
 
+    /************************ Wall-velocity solve ************************/
+
+    /// Tag selecting the constructor that only initialises members.
+    struct InitOnly {};
+
     /**
-     * @brief Construct a profile for a wall velocity that may differ from @c params.vw().
+     * @brief Result of the inner shooting at one wall velocity.
      *
-     * Used by LTEWallSolver to evaluate trial wall velocities without building
-     * new parameter objects. Kept private: a profile built this way has
-     * @c params()->vw() != the wall velocity it was solved for.
+     * Enough to rebuild the profile at that wall velocity without repeating the
+     * shooting (see solve_profile() and solve_profile_veff()).
      */
-    FluidProfile(const PhaseTransition::PTParams& params, double vw, size_t n, bool dev_log);
+    struct WallSolution {
+        bool ok = false;       ///< false if the matching could not be solved.
+        double TmTN = std::numeric_limits<double>::quiet_NaN();          ///< Veff: \f$T_-/T_N\f$ used for the wall state.
+        double TmTN_primary = std::numeric_limits<double>::quiet_NaN();  ///< Veff: find_TmTN_veff() result.
+        double TmTN_fallback = std::numeric_limits<double>::quiet_NaN(); ///< Veff: find_TmTN_veff(fallback) result (NaN if not needed).
+        bool fallback = false; ///< Veff: the mu-nu shock fallback was needed.
+        double vpUF = std::numeric_limits<double>::quiet_NaN();          ///< Bag/mu-nu: \f$v_+\f$ (universe frame) from find_vpUF().
+        WallState wall;        ///< Fluid state either side of the wall.
+    };
+
+    /// Initialise members and the EoS pointers without solving anything.
+    FluidProfile(InitOnly, const PhaseTransition::PTParams& params, bool dev_log);
+
+    /// Solve the profile for the wall velocity in @c vw_ (the given-vw constructor body).
+    void solve_given_vw(size_t n);
+
+    /// Solve for the LTE wall velocity, then build the profile there (the LTE constructor body).
+    void solve_lte(const LTEOptions& opts, size_t n);
+
+    /**
+     * @brief Prepare a trial wall velocity: set @c vw_, reset the sound speeds,
+     *        mode, alpha_+ bounds, shock flag and wall state.
+     *
+     * @throws std::runtime_error if alpha_N is too small for a shock.
+     */
+    void reset_trial(double vw);
+
+    /// Inner shooting at the current @c vw_ (deflagrations/hybrids), dispatching on the EoS.
+    WallSolution solve_wall(size_t n);
+
+    /// Veff inner shooting: find_TmTN_veff(), shock check and mu-nu fallback.
+    WallSolution solve_wall_veff(size_t n);
+
+    /// Bag/mu-nu inner shooting: find_vpUF() and the wall matching.
+    WallSolution solve_wall_bag(size_t n);
+
+    /**
+     * @brief Wall state at a trial wall velocity, without building the profile.
+     *
+     * Used by LTEWallSolver::entropy_residual().
+     */
+    static WallState solve_wall_state(const PhaseTransition::PTParams& params, double vw, size_t n);
+
+    std::optional<LTEResult> lte_; ///< Set when the wall velocity was solved for in LTE.
 
     WallState wall_state_; ///< Fluid state either side of the wall (Veff EoS only).
 
@@ -258,7 +339,7 @@ class FluidProfile {
     
     double cpsq_;       ///< Speed of sound squared in the symmetric phase.
     double cmsq_;       ///< Speed of sound squared in the broken phase.
-    const double vw_;   ///< Wall velocity.
+    double vw_;         ///< Wall velocity (given, or the current trial/solution of the LTE solve).
     const double alN_;  ///< Phase transition strength parameter at the nucleation temperature.
     double alp_min_;    ///< Minimum physical value of \f$\alpha_+\f$ (lower bound for root search).
     double alp_max_;    ///< Maximum physical value of \f$\alpha_+\f$ (upper bound for root search).
@@ -617,18 +698,49 @@ class FluidProfile {
     /**
      * @brief Solve for the full bag/mu-nu model fluid profile and return all profile arrays.
      *
-     * @param n Number of integration steps (default: 5000).
+     * @param n    Number of integration steps (default: 5000).
+     * @param seed Inner-shooting result at this wall velocity to reuse (skips find_vpUF()).
      * @return Vector of profile arrays {xi, v, w, T, lambda}.
      */
-    std::vector<prof_type> solve_profile(int n=5000);
+    std::vector<prof_type> solve_profile(int n=5000, const WallSolution* seed=nullptr);
 
     /**
      * @brief Solve for the full Veff fluid profile and return all profile arrays.
      *
-     * @param n Number of integration steps (default: 5000).
+     * @param n    Number of integration steps (default: 5000).
+     * @param seed Inner-shooting result at this wall velocity to reuse: its \f$T_-\f$ roots
+     *             replace find_TmTN_veff(), while the shock checks are redone at
+     *             resolution @p n, so the result equals an unseeded solve.
      * @return Vector of profile arrays {xi, v, w, T, lambda}.
      */
-    std::vector<prof_type> solve_profile_veff(int n=5000);
+    std::vector<prof_type> solve_profile_veff(int n=5000, const WallSolution* seed=nullptr);
+
+    /**
+     * @brief Veff wall-to-shock shooting: \f$T_-/T_N\f$ (from @p seed or find_TmTN_veff()),
+     *        integration, shock check and mu-nu fallback.
+     *
+     * @param dydv Fluid ODE right-hand side.
+     * @param n    Number of integration steps.
+     * @param seed Previous solution to reuse, or nullptr.
+     * @param sol  Filled with TmTN and the fallback flag.
+     * @return Pair {v_solution, y_solution}, running from the wall to the shock.
+     */
+    std::pair<std::vector<double>, std::vector<state_type>> shoot_wall_veff(const deriv_func& dydv, size_t n, const WallSolution* seed, WallSolution& sol);
+
+    /**
+     * @brief Validate a Veff wall-to-shock solution and extract the wall state.
+     *
+     * @throws std::runtime_error if the solution is unphysical (shock behind the
+     *         wall, wrong sign of the velocity, no heating ahead of the wall).
+     */
+    WallState wall_state_from_shot_veff(const std::vector<double>& v_sol, const std::vector<state_type>& y_sol, double vm, double wmwN, double TmTN) const;
+
+    /**
+     * @brief Wall state of the bag/mu-nu model from the enthalpy and velocity just ahead of the wall.
+     *
+     * Temperatures follow the template model with PTParams::psiN().
+     */
+    WallState wall_state_bag(double vp, double vm, double wpwN, double xi_sh) const;
 };
 
 #ifdef ENABLE_MATPLOTLIB

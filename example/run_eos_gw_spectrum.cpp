@@ -32,8 +32,8 @@ int main() {
     const auto dtau = 10.0 * Rs;
 
     /* This can instead be estimated using the non-linear timescale of the fluid: */
-    // const Hydrodynamics::FluidProfile profile(params);
-    // const auto dtau = Spectrum::get_nl_timescale(profile);
+    // const Hydrodynamics::FluidProfile profile(params, vw);
+    // const auto dtau = Spectrum::get_nl_timescale(params.Rs(vw), profile);
 
     /*
         Mock equation of state data based on Bag model 
@@ -66,23 +66,19 @@ int main() {
     /* 
         Secondly, we construct the PTParams object
     */
-    PhaseTransition::PTParams_Veff params(vw, alN, TN, beta, Rs, Rbar, nuc_type, un, eos_data);
+    PhaseTransition::PTParams_Veff params(alN, TN, beta, Rs, Rbar, nuc_type, un, eos_data);
+
+    /*
+        Thirdly, we solve the fluid profile for the wall velocity. Omitting vw,
+        Hydrodynamics::FluidProfile(params) instead solves for it in local thermal
+        equilibrium (see example/run_lte_wall_velocity.cpp).
+    */
+    const Hydrodynamics::FluidProfile profile_from_eos(params, vw);
 
     /*
         Lastly, we use this to compute the gravitational wave spectrum.
     */
-    Spectrum::PowerSpec OmegaGW_from_eos = Spectrum::GWSpec(kRs_vals, params, dtau);
-
-    /*
-        The fluid profile is constructed internally within Spectrum::GWSpec and can be
-        accessed using:
-    */
-    const auto profile_from_eos = OmegaGW_from_eos.profile();
-
-    /*
-        Or, to construct the fluid profile directly:
-    */
-    // const Hydrodynamics::FluidProfile profile_from_eos(params);
+    Spectrum::PowerSpec OmegaGW_from_eos = Spectrum::GWSpec(kRs_vals, profile_from_eos, dtau);
 
     OmegaGW_from_eos.write("gw_spectrum_eos_from_vectors.csv"); 
     profile_from_eos.write("fluid_profile_eos_from_vectors.csv");
@@ -111,11 +107,10 @@ int main() {
         This can then be passed to PTParams_Veff. Additionally, PTParams_Veff itself can be 
         initialised from the file path
     */
-    PhaseTransition::PTParams_Veff params_from_path(vw, alN, TN, beta, Rs, Rbar, nuc_type, un, eos_path);
+    PhaseTransition::PTParams_Veff params_from_path(alN, TN, beta, Rs, Rbar, nuc_type, un, eos_path);
 
-    Spectrum::PowerSpec OmegaGW_from_path = Spectrum::GWSpec(kRs_vals, params_from_path, dtau);
-
-    const auto profile_from_path = OmegaGW_from_path.profile();
+    const Hydrodynamics::FluidProfile profile_from_path(params_from_path, vw);
+    Spectrum::PowerSpec OmegaGW_from_path = Spectrum::GWSpec(kRs_vals, profile_from_path, dtau);
 
     OmegaGW_from_path.write("gw_spectrum_eos_from_file.csv");
     profile_from_path.write("fluid_profile_eos_from_file.csv");

@@ -4,9 +4,9 @@
 #include "phasetransition.hpp"
 
 // Shared fixture: default bag parameters from the paper benchmark point
-static PhaseTransition::PTParams_Bag make_bag_params(double vw = 0.9, double alN = 0.1) {
+static PhaseTransition::PTParams_Bag make_bag_params(double alN = 0.1) {
     return PhaseTransition::PTParams_Bag(
-        vw, alN,
+        alN,
         PhaseTransition::dflt_PTParams::TN,
         PhaseTransition::dflt_PTParams::beta,
         PhaseTransition::dflt_PTParams::Rs,
@@ -59,11 +59,7 @@ TEST_CASE("dxidv()", "[dxidv]") {
 // PTParams construction and accessors
 // ============================================================
 TEST_CASE("PTParams_Bag construction", "[ptparams]") {
-    auto params = make_bag_params(0.9, 0.1);
-
-    SECTION("vw stored correctly") {
-        REQUIRE(params.vw() == Approx(0.9).epsilon(1e-12));
-    }
+    auto params = make_bag_params(0.1);
     SECTION("alN stored correctly") {
         REQUIRE(params.alN() == Approx(0.1).epsilon(1e-12));
     }
@@ -80,7 +76,16 @@ TEST_CASE("PTParams_Bag construction", "[ptparams]") {
         REQUIRE(params.eos_to_string() == "Bag");
     }
     SECTION("Rs is positive") {
-        REQUIRE(params.Rs() > 0.0);
+        REQUIRE(params.Rs(0.9) > 0.0);
+    }
+    SECTION("supplied Rs/Rbar do not depend on vw") {
+        REQUIRE(params.Rs(0.3) == PhaseTransition::dflt_PTParams::Rs);
+        REQUIRE(params.Rs(0.9) == PhaseTransition::dflt_PTParams::Rs);
+        REQUIRE(params.Rbar(0.3) == PhaseTransition::dflt_PTParams::Rbar);
+        REQUIRE(params.Rs_given().has_value());
+    }
+    SECTION("psiN defaults to 1") {
+        REQUIRE(params.psiN() == 1.0);
     }
     SECTION("beta is positive") {
         REQUIRE(params.beta() > 0.0);
@@ -92,7 +97,7 @@ TEST_CASE("PTParams_Bag construction", "[ptparams]") {
 
 TEST_CASE("PTParams_Bag with explicit sound speeds", "[ptparams]") {
     PhaseTransition::PTParams_Bag params(
-        0.7, 0.05,
+        0.05,
         PhaseTransition::dflt_PTParams::TN,
         PhaseTransition::dflt_PTParams::beta,
         PhaseTransition::dflt_PTParams::Rs,
@@ -103,6 +108,34 @@ TEST_CASE("PTParams_Bag with explicit sound speeds", "[ptparams]") {
     );
     REQUIRE(params.cpsq() == Approx(0.4).epsilon(1e-12));
     REQUIRE(params.cmsq() == Approx(0.3).epsilon(1e-12));
+}
+
+TEST_CASE("PTParams length scales resolved with the wall velocity", "[ptparams]") {
+    using D = PhaseTransition::dflt_PTParams;
+    const PhaseTransition::PTParams_Bag params(0.1, D::TN, D::beta,
+                                               PhaseTransition::PTParams::length_from_vw,
+                                               PhaseTransition::PTParams::length_from_vw,
+                                               D::nuc_type, PhaseTransition::default_universe());
+    REQUIRE_FALSE(params.Rs_given().has_value());
+    REQUIRE_FALSE(params.Rbar_given().has_value());
+    REQUIRE(params.Rs(0.6) == Approx(PhaseTransition::Rs_approx(0.6, D::beta)).epsilon(1e-14));
+    REQUIRE(params.Rbar(0.6) == Approx(PhaseTransition::Rbar_approx(0.6, D::beta)).epsilon(1e-14));
+    REQUIRE(params.dR(0.6) == Approx(std::abs(0.6 - std::sqrt(1.0 / 3.0))).epsilon(1e-14));
+    REQUIRE(params.Rsound(0.6) == Approx(params.Rbar(0.6) + params.dR(0.6)).epsilon(1e-14));
+
+    SECTION("unphysical lengths are rejected") {
+        REQUIRE_THROWS_AS(PhaseTransition::PTParams_Bag(0.1, D::TN, D::beta, -2.0, D::Rbar, D::nuc_type,
+                                                        PhaseTransition::default_universe()), std::invalid_argument);
+    }
+    SECTION("unphysical psiN is rejected") {
+        REQUIRE_THROWS_AS(PhaseTransition::PTParams_Bag(0.1, D::TN, D::beta, D::Rs, D::Rbar, D::nuc_type,
+                                                        PhaseTransition::default_universe(), 1.0 / 3.0, 1.0 / 3.0, 1.2),
+                          std::invalid_argument);
+    }
+    SECTION("FluidProfile rejects an unphysical wall velocity") {
+        REQUIRE_THROWS_AS(Hydrodynamics::FluidProfile(params, 1.2), std::invalid_argument);
+        REQUIRE_THROWS_AS(Hydrodynamics::FluidProfile(params, 0.0), std::invalid_argument);
+    }
 }
 
 TEST_CASE("Rs_approx()", "[ptparams]") {
@@ -141,8 +174,8 @@ TEST_CASE("Universe construction and accessors", "[universe]") {
 // FluidProfile — detonation (vw=0.9, large alN)
 // ============================================================
 TEST_CASE("FluidProfile bag detonation (vw=0.9, alN=0.1)", "[fluidProfile]") {
-    auto params = make_bag_params(0.9, 0.1);
-    Hydrodynamics::FluidProfile profile(params);
+    auto params = make_bag_params(0.1);
+    Hydrodynamics::FluidProfile profile(params, 0.9);
 
     SECTION("mode is detonation (2)") {
         REQUIRE(profile.mode() == 2);
@@ -190,15 +223,19 @@ TEST_CASE("FluidProfile bag detonation (vw=0.9, alN=0.1)", "[fluidProfile]") {
     }
 
     SECTION("xi_min < vw (rarefaction starts inside wall)") {
-        REQUIRE(profile.xi_min() <= params.vw());
+        REQUIRE(profile.xi_min() <= profile.vw());
     }
 
     SECTION("xi_max > vw (shock is ahead of wall)") {
-        REQUIRE(profile.xi_max() >= params.vw());
+        REQUIRE(profile.xi_max() >= profile.vw());
     }
 
     SECTION("profile pointer matches params") {
         REQUIRE(profile.params() == &params);
+    }
+    SECTION("vw is the given wall velocity and no LTE solve was done") {
+        REQUIRE(profile.vw() == 0.9);
+        REQUIRE(profile.lte_result() == nullptr);
     }
 }
 
@@ -206,8 +243,8 @@ TEST_CASE("FluidProfile bag detonation (vw=0.9, alN=0.1)", "[fluidProfile]") {
 // FluidProfile — deflagration (vw=0.4, alN=0.05)
 // ============================================================
 TEST_CASE("FluidProfile bag deflagration (vw=0.4, alN=0.05)", "[fluidProfile]") {
-    auto params = make_bag_params(0.4, 0.05);
-    Hydrodynamics::FluidProfile profile(params);
+    auto params = make_bag_params(0.05);
+    Hydrodynamics::FluidProfile profile(params, 0.4);
 
     SECTION("mode is deflagration (0)") {
         REQUIRE(profile.mode() == 0);
@@ -237,7 +274,6 @@ TEST_CASE("FluidProfile bag deflagration (vw=0.4, alN=0.05)", "[fluidProfile]") 
 // ============================================================
 TEST_CASE("FluidProfile bag benchmark (dflt_PTParams)", "[fluidProfile][benchmark]") {
     PhaseTransition::PTParams_Bag params(
-        PhaseTransition::dflt_PTParams::vw,
         PhaseTransition::dflt_PTParams::alN_bag,
         PhaseTransition::dflt_PTParams::TN,
         PhaseTransition::dflt_PTParams::beta,
@@ -246,7 +282,7 @@ TEST_CASE("FluidProfile bag benchmark (dflt_PTParams)", "[fluidProfile][benchmar
         PhaseTransition::dflt_PTParams::nuc_type,
         PhaseTransition::default_universe()
     );
-    Hydrodynamics::FluidProfile profile(params);
+    Hydrodynamics::FluidProfile profile(params, PhaseTransition::dflt_PTParams::vw);
 
     SECTION("profile is non-empty") {
         REQUIRE(!profile.xi_vals().empty());
