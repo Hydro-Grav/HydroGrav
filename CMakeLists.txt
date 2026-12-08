@@ -145,7 +145,7 @@ if(ENABLE_MATPLOTLIB)
       Python3::Python
   )
 
-  target_compile_definitions(HydroGravLib PUBLIC ENABLE_MATPLOTLIB)
+  target_compile_definitions(HydroGravLib PUBLIC ENABLE_MATPLOTLIB WITHOUT_NUMPY)
 endif()
 
 # --------------------------
