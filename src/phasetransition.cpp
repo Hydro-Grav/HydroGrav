@@ -365,9 +365,6 @@ void PTParams_Veff::initialize_from_eos_data(const EquationOfState& eos_data) {
 
   // Calculate thermodynamic quantities at nucleation (T/TN = 1)
   pN_ = alglib::spline1dcalc(veff_ps_interp_, 1.0);
-  if (pN_ <= 0.0) {
-    throw std::invalid_argument("Unphysical nucleation pressure. Must have pN > 0.");
-  }
 
   eN_ = alglib::spline1dcalc(veff_es_interp_, 1.0);
   if (eN_ <= 0.0) {
@@ -389,11 +386,20 @@ void PTParams_Veff::initialize_from_eos_data(const EquationOfState& eos_data) {
 
     alglib::spline1ddiff(veff_ps_interp_, TTN, s_unused, dps, dps2_unused);
     alglib::spline1ddiff(veff_es_interp_, TTN, s_unused, des, des2_unused);
-    cpsq_vals_.push_back(dps / des);
-
+    const auto cpsq = dps / des;
+    if (!(cpsq > 0.0 && cpsq < 1.0)) { // check for unphysical sound speeds
+      throw std::runtime_error("Unphysical sound speed from equation of state. Must have 0 < cs^2 < 1.");
+    }
+    
     alglib::spline1ddiff(veff_pb_interp_, TTN, s_unused, dpb, dpb2_unused);
     alglib::spline1ddiff(veff_eb_interp_, TTN, s_unused, deb, deb2_unused);
-    cmsq_vals_.push_back(dpb / deb);
+    const auto cmsq = dpb / deb;
+    if (!(cmsq > 0.0 && cmsq < 1.0)) {
+      throw std::runtime_error("Unphysical sound speed from equation of state. Must have 0 < cs^2 < 1.");
+    }
+
+    cpsq_vals_.push_back(cpsq);
+    cmsq_vals_.push_back(cmsq);
   }
 
   // Fit sound speed splines
